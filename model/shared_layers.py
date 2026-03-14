@@ -39,6 +39,9 @@ class PositionalEncoding(torch.nn.Module):
             )
         return self.pos_embedding[position_idx]
 
+    def get_from_position_idx(self, position_idx: torch.Tensor):
+        return self.from_position_idx(position_idx)
+
     def forward(self, token_embedding: torch.Tensor):
         token_len = token_embedding.shape[1]
         if token_len > self.pos_embedding.shape[0]:

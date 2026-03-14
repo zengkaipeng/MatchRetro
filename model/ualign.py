@@ -4,13 +4,16 @@ import torch
 
 from .encoder import GATBase, GTS
 from .shared_layers import PositionalEncoding
-from utils.tensor_utils import graph2batch
+from utils.tensor_utils import (
+    graph2batch, generate_topk_mask, generate_square_subsequent_mask
+)
 
 
 class UAlign(torch.nn.Module):
     def __init__(
         self,
         model: str,
+        n_words: int,
         encoder_layer: int,
         decoder_layer: int,
         dim: int = 64,
@@ -24,6 +27,12 @@ class UAlign(torch.nn.Module):
         super(UAlign, self).__init__()
         self.model = model
         self.dim = dim
+        self.word_emb = torch.nn.Embedding(n_words, dim)
+        self.out_layer = torch.nn.Sequential(
+            torch.nn.Linear(dim, dim),
+            torch.nn.SiLU(),
+            torch.nn.Linear(dim, n_words),
+        )
 
         if model == "gat":
             self.encoder = GATBase(
@@ -66,8 +75,149 @@ class UAlign(torch.nn.Module):
     def encode(self, G):
         node_feats = self.encoder(G)
         batched_node_feats = graph2batch(node_feats, G.batch_mask)
+        batched_node_feats = self.pe(batched_node_feats)
         padding_mask = torch.logical_not(G.batch_mask)
         return batched_node_feats, padding_mask
 
-    def forward(self, *args, **kwargs):
-        raise NotImplementedError("UAlign.forward is not implemented yet.")
+    def decode_a_step(
+        self,
+        memory,
+        seq,
+        tgt_mask=None,
+        memory_key_padding_mask=None,
+        tgt_key_padding_mask=None,
+    ):
+        seq_emb = self.pe(self.word_emb(seq))
+        seq = self.decoder(
+            tgt=seq_emb,
+            memory=memory,
+            tgt_mask=tgt_mask,
+            memory_mask=None,
+            memory_key_padding_mask=memory_key_padding_mask,
+            tgt_key_padding_mask=tgt_key_padding_mask,
+        )
+        return self.out_layer(seq)
+
+    def forward(self, G, tgt, tgt_mask=None, tgt_key_padding_mask=None):
+        memory, memory_pad = self.encode(G)
+        return self.decode_a_step(
+            memory=memory,
+            seq=tgt,
+            tgt_mask=tgt_mask,
+            memory_key_padding_mask=memory_pad,
+            tgt_key_padding_mask=tgt_key_padding_mask,
+        )
+
+    def beam_search(
+        self,
+        G,
+        res,
+        padding_idx,
+        end_idx,
+        beam=10,
+        max_len=400,
+        left_parenthesis_idx=-1,
+        right_parenthesis_idx=-1,
+    ):
+        if (
+            (left_parenthesis_idx != -1 and right_parenthesis_idx == -1)
+            or (left_parenthesis_idx == -1 and right_parenthesis_idx != -1)
+        ):
+            raise ValueError(
+                "The idx of left and right parenthesis should "
+                + "be given at the same time"
+            )
+
+        memory, memory_padding = self.encode(G)
+        bs, device = memory.shape[0], memory.device
+        log_logits = torch.zeros(bs, device=device)
+        belong = torch.arange(0, bs, device=device)
+        n_close = torch.zeros(bs, dtype=torch.long, device=device)
+        alive = torch.ones(bs, dtype=bool, device=device)
+
+        for _ in range(max_len):
+            dead = torch.logical_not(alive)
+            n_alive, n_dead = alive.sum().item(), dead.sum().item()
+
+            if n_alive == 0:
+                break
+
+            if n_dead > 0:
+                to_pad = torch.full(
+                    (n_dead, 1), padding_idx, dtype=torch.long, device=device
+                )
+                seq_cand = [torch.cat([res[dead], to_pad], dim=-1)]
+                bel_cand = [belong[dead]]
+                log_cand = [log_logits[dead]]
+                close_cand = [n_close[dead]]
+                alive_cand = [torch.zeros(n_dead, dtype=bool, device=device)]
+            else:
+                seq_cand, bel_cand, log_cand = [], [], []
+                close_cand, alive_cand = [], []
+
+            n_close_alive = n_close[alive]
+            res_alive = res[alive]
+            log_alive = log_logits[alive]
+            bel_alive = belong[alive]
+
+            rc_out = torch.log_softmax(
+                self.decode_a_step(
+                    memory=memory[bel_alive],
+                    seq=res_alive,
+                    tgt_mask=generate_square_subsequent_mask(
+                        res_alive.shape[1], device
+                    ),
+                    memory_key_padding_mask=memory_padding[bel_alive],
+                )[:, -1],
+                dim=-1,
+            )
+
+            dup = min(rc_out.shape[-1], beam)
+            res_alive = res_alive[:, None].repeat(1, dup, 1)
+            bel_alive = bel_alive[:, None].repeat(1, dup)
+            n_close_alive = n_close_alive[:, None].repeat(1, dup)
+
+            top_res = torch.topk(rc_out, k=dup, dim=-1, largest=True)
+            log_alive = log_alive[:, None] + top_res.values
+            res_alive = torch.cat(
+                [res_alive, top_res.indices.unsqueeze(dim=-1)], dim=-1
+            )
+            alive_alive = top_res.indices != end_idx
+            is_left = (top_res.indices == left_parenthesis_idx).long()
+            is_right = (top_res.indices == right_parenthesis_idx).long()
+            n_close_alive = n_close_alive + is_left - is_right
+
+            seq_cand.append(res_alive.reshape((-1, res_alive.shape[-1])))
+            bel_cand.append(bel_alive.reshape(-1))
+            log_cand.append(log_alive.reshape(-1))
+            close_cand.append(n_close_alive.reshape(-1))
+            alive_cand.append(alive_alive.reshape(-1))
+
+            res = torch.cat(seq_cand, dim=0)
+            belong = torch.cat(bel_cand, dim=0)
+            log_logits = torch.cat(log_cand, dim=0)
+            n_close = torch.cat(close_cand, dim=0)
+            alive = torch.cat(alive_cand, dim=0)
+
+            illegal = (n_close < 0) | ((~alive) & (n_close != 0))
+            log_logits[illegal] = float("-inf")
+
+            sort_out = torch.sort(log_logits, descending=True)
+            order = sort_out.indices
+            log_logits = sort_out.values
+            res = res[order]
+            belong = belong[order]
+            n_close = n_close[order]
+            alive = alive[order]
+
+            topk_mask = generate_topk_mask(belong, bs, beam)
+            log_logits = log_logits[topk_mask]
+            res = res[topk_mask]
+            belong = belong[topk_mask]
+            n_close = n_close[topk_mask]
+            alive = alive[topk_mask]
+
+            if not torch.any(alive).item():
+                break
+
+        return res, log_logits, belong
