@@ -58,7 +58,9 @@ class ExpAlign(torch.nn.Module):
                 f"Unsupported model '{model}'. Expected one of: gat, GTS."
             )
 
-        self.pe = PositionalEncoding(emb_size=dim, dropout=dropout, maxlen=max_len)
+        self.pe = PositionalEncoding(
+            emb_size=dim, dropout=dropout, maxlen=max_len
+        )
         decoder_layer_module = RoPETransformerDecoderLayer(
             d_model=dim,
             nhead=n_heads,
@@ -78,6 +80,11 @@ class ExpAlign(torch.nn.Module):
             torch.nn.SiLU(),
             torch.nn.Linear(dim, 1),
         )
+        self.cls_layer = torch.nn.Sequential(
+            torch.nn.Linear(dim, dim),
+            torch.nn.SiLU(),
+            torch.nn.Linear(dim, 2),
+        )
 
     def encode(self, G):
         node_feats = self.encoder(G)
@@ -86,7 +93,9 @@ class ExpAlign(torch.nn.Module):
         padding_mask = torch.logical_not(G.batch_mask)
         return batched_node_feats, padding_mask
 
-    def _build_type_embedding(self, token_pos: torch.Tensor, dtype: torch.dtype):
+    def _build_type_embedding(
+        self, token_pos: torch.Tensor, dtype: torch.dtype
+    ):
         if token_pos.dtype != torch.long:
             raise TypeError("token_pos must be a torch.long tensor")
         invalid_mask = token_pos < -2
@@ -108,7 +117,9 @@ class ExpAlign(torch.nn.Module):
         if torch.any(lg_mask):
             type_emb[lg_mask] = self.lg_rep.to(dtype=dtype)
         if torch.any(pos_mask):
-            pos_emb = self.pe.get_from_position_idx(token_pos[pos_mask]).to(dtype=dtype)
+            pos_emb = self.pe.get_from_position_idx(
+                token_pos[pos_mask]
+            ).to(dtype=dtype)
             type_emb[pos_mask] = pos_emb
 
         return type_emb
@@ -127,7 +138,9 @@ class ExpAlign(torch.nn.Module):
                 f"{tuple(tgt.shape)} vs {tuple(token_pos.shape)}"
             )
         if tgt.shape[1] < 2:
-            raise ValueError("tgt length must be at least 2 for ExpAlign forward")
+            raise ValueError(
+                "tgt length must be at least 2 for ExpAlign forward"
+            )
 
         memory, memory_pad = self.encode(G)
         seq = self.word_emb(tgt)
@@ -135,7 +148,7 @@ class ExpAlign(torch.nn.Module):
         posed_seq = seq + type_emb_seq
 
         seq_len = posed_seq.shape[1]
-        rope_tgt = torch.cat([type_emb_seq[:, : seq_len - 1], seq[:, 1:]], dim=1)
+        rope_tgt = torch.cat([posed_seq[:, : seq_len - 1], seq[:, 1:]], dim=1)
 
         if tgt_key_padding_mask is None:
             rope_tgt_padding = None
@@ -161,6 +174,15 @@ class ExpAlign(torch.nn.Module):
 
         left_seq = decoded[:, : seq_len - 1]
         right_seq = decoded[:, seq_len - 1:]
-        match_logit = self.matcher(torch.cat([left_seq, right_seq], dim=-1)).squeeze(-1)
-        token_logit = self.out_layer(right_seq)
-        return token_logit, match_logit
+
+        token_logits = self.out_layer(left_seq)
+        cls_logits = self.cls_layer(right_seq)
+
+        num_memory = memory.shape[1]
+        num_right_seq = right_seq.shape[1]
+        right_exp = right_seq.unsqueeze(1).expand(-1, num_memory, -1, -1)
+        memory_exp = memory.unsqueeze(2).expand(-1, -1, num_right_seq, -1)
+        pair_feat = torch.cat([right_exp, memory_exp], dim=-1)
+        match_logits = self.matcher(pair_feat).squeeze(-1).transpose(1, 2)
+
+        return token_logits, cls_logits, match_logits
