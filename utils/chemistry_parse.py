@@ -67,7 +67,7 @@ def GenerateDfsOrder(reac_mol, idx, reac_idx_rank, dfsOrder, vis):
             GenerateDfsOrder(reac_mol, x, reac_idx_rank, dfsOrder, vis)
 
 
-def get_aligned_r_from_p(reac, prod, remove_am=True):
+def get_aligned_r_from_p(reac, prod, remove_am=True, return_reac_am=False):
     reac_mol = Chem.MolFromSmiles(reac)
     prod_mol = Chem.MolFromSmiles(prod)
     assert all(x.GetAtomMapNum() != 0 for x in prod_mol.GetAtoms()), \
@@ -99,11 +99,22 @@ def get_aligned_r_from_p(reac, prod, remove_am=True):
         if this_idx not in vis:
             GenerateDfsOrder(reac_mol, this_idx, reac_idx_rank, Order, vis)
 
+    if return_reac_am:
+        reac_am_infos = []
+        for atom in reac_mol.GetAtoms():
+            have_am = atom.HasProp('molAtomMapNumber')
+            am_number = atom.GetAtomMapNum() if have_am else 0
+            reac_am_infos.append((am_number, have_am))
+        ordered_reac_am_infos = [reac_am_infos[idx] for idx in Order]
+
     if remove_am:
         for atom in reac_mol.GetAtoms():
             if atom.HasProp('molAtomMapNumber'):
                 atom.ClearProp('molAtomMapNumber')
-    return Chem.MolToSmilesGivenOrder(reac_mol, Order)
+    aligned = Chem.MolToSmilesGivenOrder(reac_mol, Order)
+    if return_reac_am:
+        return aligned, ordered_reac_am_infos
+    return aligned
 
 
 def remove_am_preserve_order(smi):

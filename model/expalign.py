@@ -180,9 +180,9 @@ class ExpAlign(torch.nn.Module):
 
         num_memory = memory.shape[1]
         num_right_seq = right_seq.shape[1]
-        right_exp = right_seq.unsqueeze(1).expand(-1, num_memory, -1, -1)
-        memory_exp = memory.unsqueeze(2).expand(-1, -1, num_right_seq, -1)
+        right_exp = right_seq.unsqueeze(2).expand(-1, -1, num_memory, -1)
+        memory_exp = memory.unsqueeze(1).expand(-1, num_right_seq, -1, -1)
         pair_feat = torch.cat([right_exp, memory_exp], dim=-1)
-        match_logits = self.matcher(pair_feat).squeeze(-1).transpose(1, 2)
+        match_logits = self.matcher(pair_feat).squeeze(-1)
 
         return token_logits, cls_logits, match_logits
