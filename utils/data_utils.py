@@ -43,13 +43,24 @@ def load_moles(data_dir, part=None, verbose=False):
     return sorted(list(moles)), sorted(list(reacts))
 
 
-def load_tokenizer_from_json(token_path, sp_token=DEFAULT_SP):
+def load_tokenizer_from_json(
+    token_path, sp_token=DEFAULT_SP, require_token_to_atom=False
+):
     with open(token_path) as fin:
         token_ctx = json.load(fin)
     if isinstance(token_ctx, dict):
         tokens = token_ctx["tokens"]
         token_to_atom = token_ctx.get("token_to_symbols", None)
+        if require_token_to_atom and token_to_atom is None:
+            raise ValueError(
+                "token_to_symbols must be provided when "
+                "require_token_to_atom=True"
+            )
         return Tokenizer(tokens, sp_token=sp_token, token_to_atom=token_to_atom)
+    if require_token_to_atom:
+        raise TypeError(
+            "token file must be a dict when require_token_to_atom=True"
+        )
     if isinstance(token_ctx, list):
         return Tokenizer(token_ctx, sp_token=sp_token)
     raise TypeError("token file must be a dict or list")

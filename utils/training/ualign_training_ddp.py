@@ -3,90 +3,12 @@ import numpy as np
 import torch
 
 from ..tensor_utils import (
-    generate_tgt_mask, generate_square_subsequent_mask
+    generate_tgt_mask
 )
 from .common import (
     warmup_lr_scheduler, calc_trans_loss,
-    eval_seq_acc, correct_trans_output
+    eval_seq_acc, correct_trans_output, MetricCollector, MetricManager
 )
-
-import torch.distributed as torch_dist
-from enum import Enum
-
-
-class Summary(Enum):
-    NONE, SUM, AVERAGE, COUNT = 0, 1, 2, 3
-
-
-class MetricCollector(object):
-    def __init__(self, name, type_fmt=':f', summary_type=Summary.AVERAGE):
-        super(MetricCollector, self).__init__()
-        self.name, self.type_fmt = name, type_fmt
-        self.summary_type = summary_type
-        self.reset()
-
-    def reset(self):
-        self.val, self.sum, self.cnt, self.avg = [0] * 4
-
-    def update(self, val, num=1):
-        self.val = val
-        self.sum += val
-        self.cnt += num
-        self.avg = self.sum / self.cnt
-
-    def all_reduce(self, device):
-        infos = torch.FloatTensor([self.sum, self.cnt]).to(device)
-        torch_dist.all_reduce(infos, torch_dist.ReduceOp.SUM)
-        self.sum, self.cnt = infos.tolist()
-        self.avg = self.sum / self.cnt
-
-    def __str__(self):
-        return ''.join([
-            '{name}: {val', self.type_fmt, '} avg: {avg', self.type_fmt, '}'
-        ]).format(**self.__dict__)
-
-    def summary(self):
-        if self.summary_type is Summary.NONE:
-            fmtstr = ''
-        elif self.summary_type is Summary.AVERAGE:
-            fmtstr = '{name} {avg:.3f}'
-        elif self.summary_type is Summary.SUM:
-            fmtstr = '{name} {sum:.3f}'
-        elif self.summary_type is Summary.COUNT:
-            fmtstr = '{name} {cnt:.3f}'
-        else:
-            raise ValueError(f'Invaild summary type {self.summary_type} found')
-
-        return fmtstr.format(**self.__dict__)
-
-    def get_value(self):
-        if self.summary_type is Summary.AVERAGE:
-            return self.avg
-        elif self.summary_type is Summary.SUM:
-            return self.sum
-        elif self.summary_type is Summary.COUNT:
-            return self.cnt
-        else:
-            raise ValueError(
-                f'Invaild summary type {self.summary_type} '
-                'for get_value()'
-            )
-
-
-class MetricManager(object):
-    def __init__(self, metrics):
-        super(MetricManager, self).__init__()
-        self.metrics = metrics
-
-    def all_reduct(self, device):
-        for idx in range(len(self.metrics)):
-            self.metrics[idx].all_reduce(device)
-
-    def summary_all(self, split_string='  '):
-        return split_string.join(x.summary() for x in self.metrics)
-
-    def get_all_value_dict(self):
-        return {x.name: x.get_value() for x in self.metrics}
 
 
 def train_g2s_ddp(

@@ -30,23 +30,12 @@ def generate_tgt_mask(tgt, padding_idx, device='cpu'):
 def generate_cat_mask(sz, device='cpu'):
     x11 = generate_square_subsequent_mask(sz, 'cpu')
     x12 = torch.ones((sz, sz), dtype=bool)
-    x21 = torch.triu(torch.ones((sz, sz))) == 1
+    # x21 = torch.triu(torch.ones((sz, sz))) == 1
+    x21 = generate_square_subsequent_mask(sz, 'cpu')
     x22 = torch.eye(sz) == 0
     return torch.cat([
         torch.cat([x11, x12], dim=1),
         torch.cat([x21, x22], dim=1)
-    ], dim=0).to(device)
-
-
-def generate_delta_mask(sz, device='cpu'):
-    left_up = torch.triu(torch.ones((sz, sz))) == 0
-    right_up = torch.triu(torch.ones((sz, sz))) == 1
-    right_down = generate_square_subsequent_mask(sz)
-    left_down = torch.logical_not(right_down)
-
-    return torch.cat([
-        torch.cat([left_up, right_up], dim=1),
-        torch.cat([left_down, right_down], dim=1)
     ], dim=0).to(device)
 
 
