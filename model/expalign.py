@@ -588,6 +588,8 @@ class ExpAlign(torch.nn.Module):
                 alive = alive[valid]
                 n_close = n_close[valid]
                 occupied = occupied[valid]
+            if not torch.any(alive).item():
+                break
 
             dead = torch.logical_not(alive)
             seq_cand, pos_cand, bel_cand = [], [], []
@@ -623,254 +625,223 @@ class ExpAlign(torch.nn.Module):
                 bel_cand.append(belong[dead])
                 log_cand.append(log_logits[dead])
                 alive_cand.append(torch.zeros(
-                    n_dead, dtype=torch.bool, device=device))
+                    n_dead, dtype=torch.bool, device=device
+                ))
                 close_cand.append(n_close[dead])
                 occ_cand.append(occupied[dead])
 
-            if not torch.any(alive).item():
-                res = torch.cat(seq_cand, dim=0)
-                token_pos = torch.cat(pos_cand, dim=0)
-                belong = torch.cat(bel_cand, dim=0)
-                log_logits = torch.cat(log_cand, dim=0)
-                alive = torch.cat(alive_cand, dim=0)
-                n_close = torch.cat(close_cand, dim=0)
-                occupied = torch.cat(occ_cand, dim=0)
-            else:
-                res_alive = res[alive]
-                pos_alive = token_pos[alive]
-                bel_alive = belong[alive]
-                log_alive = log_logits[alive]
-                close_alive = n_close[alive]
-                occ_alive = occupied[alive]
+            res_alive = res[alive]
+            pos_alive = token_pos[alive]
+            bel_alive = belong[alive]
+            log_alive = log_logits[alive]
+            close_alive = n_close[alive]
+            occ_alive = occupied[alive]
 
-                token_logits = self.decode_token_a_step(
-                    memory=memory[bel_alive],
-                    tgt=res_alive,
-                    token_pos=pos_alive,
-                    memory_padding=memory_padding[bel_alive],
-                    tgt_mask=generate_square_subsequent_mask(
-                        res_alive.shape[1], device
-                    ),
+            token_logits = self.decode_token_a_step(
+                memory=memory[bel_alive],
+                tgt=res_alive,
+                token_pos=pos_alive,
+                memory_padding=memory_padding[bel_alive],
+                tgt_mask=generate_square_subsequent_mask(
+                    res_alive.shape[1], device
+                ),
+            )
+            token_logp = torch.log_softmax(token_logits, dim=-1)
+            dup = min(token_logp.shape[-1], beam)
+            top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
+
+            res_tok = res_alive[:, None].repeat(1, dup, 1)
+            pos_tok = pos_alive[:, None].repeat(1, dup, 1)
+            bel_tok = bel_alive[:, None].repeat(1, dup)
+            log_tok = log_alive[:, None] + top_res.values
+            alive_tok = top_res.indices != end_idx
+            close_tok = close_alive[:, None].repeat(1, dup)
+            occ_tok = occ_alive[:, None].repeat(1, dup, 1)
+
+            res_tok = torch.cat([res_tok, top_res.indices.unsqueeze(-1)], dim=-1)
+            pos_tok = torch.cat(
+                [
+                    pos_tok,
+                    torch.ones(
+                        (pos_alive.shape[0], dup, 1),
+                        dtype=torch.long,
+                        device=device,
+                    ) * -1,
+                ],
+                dim=-1,
+            )
+
+            is_left = (top_res.indices == left_parenthesis_idx).long()
+            is_right = (top_res.indices == right_parenthesis_idx).long()
+            close_tok = close_tok + is_left - is_right
+
+            res_tok = res_tok.reshape(-1, res_tok.shape[-1])
+            pos_tok = pos_tok.reshape(-1, pos_tok.shape[-1])
+            bel_tok = bel_tok.reshape(-1)
+            log_tok = log_tok.reshape(-1)
+            alive_tok = alive_tok.reshape(-1)
+            close_tok = close_tok.reshape(-1)
+            occ_tok = occ_tok.reshape(-1, occ_tok.shape[-1])
+
+            last_token = res_tok[:, -1]
+            atom_sym_idx = self._get_last_atom_sym_idx(
+                tokenizer, last_token, device=device
+            )
+
+            skip_cls_match = torch.logical_or(
+                torch.logical_not(alive_tok), atom_sym_idx == 0
+            )
+            if torch.any(skip_cls_match).item():
+                pos_tok[skip_cls_match, -1] = -1
+                seq_cand.append(res_tok[skip_cls_match])
+                pos_cand.append(pos_tok[skip_cls_match])
+                bel_cand.append(bel_tok[skip_cls_match])
+                log_cand.append(log_tok[skip_cls_match])
+                alive_cand.append(alive_tok[skip_cls_match])
+                close_cand.append(close_tok[skip_cls_match])
+                occ_cand.append(occ_tok[skip_cls_match])
+
+            atom_alive = torch.logical_and(alive_tok, atom_sym_idx != 0)
+
+            if torch.any(atom_alive).item():
+                atom_rows = torch.where(atom_alive)[0]
+                eq_mask = self._build_eq_mask(
+                    atom_sym_idx[atom_rows],
+                    bel_tok[atom_rows],
+                    memory_symbol_idx,
+                    memory_padding,
+                    occ_tok[atom_rows],
                 )
-                token_logp = torch.log_softmax(token_logits, dim=-1)
-                dup = min(token_logp.shape[-1], beam)
-                top = torch.topk(token_logp, k=dup, dim=-1, largest=True)
+                can_match = torch.any(eq_mask, dim=-1)
 
-                res_tok = torch.cat(
-                    [
-                        res_alive[:, None].repeat(1, dup, 1),
-                        top.indices.unsqueeze(-1),
-                    ],
-                    dim=-1,
-                ).reshape(-1, res_alive.shape[1] + 1)
-                pos_tok = torch.cat(
-                    [
-                        pos_alive[:, None].repeat(1, dup, 1),
-                        torch.ones(
-                            (pos_alive.shape[0], dup, 1),
-                            dtype=torch.long,
-                            device=device,
-                        ) * -1,
-                    ],
-                    dim=-1,
-                ).reshape(-1, pos_alive.shape[1] + 1)
-                bel_tok = bel_alive[:, None].repeat(1, dup).reshape(-1)
-                log_tok = (log_alive[:, None] + top.values).reshape(-1)
-                alive_tok = (top.indices != end_idx).reshape(-1)
-                close_tok = close_alive[:, None].repeat(1, dup).reshape(-1)
-                occ_tok = occ_alive[:, None].repeat(1, dup, 1).reshape(
-                    -1, occ_alive.shape[1]
-                )
+                no_match_rows = atom_rows[torch.logical_not(can_match)]
+                if no_match_rows.numel() > 0:
+                    pos_tok[no_match_rows, -1] = -2
+                    seq_cand.append(res_tok[no_match_rows])
+                    pos_cand.append(pos_tok[no_match_rows])
+                    bel_cand.append(bel_tok[no_match_rows])
+                    log_cand.append(log_tok[no_match_rows])
+                    alive_cand.append(alive_tok[no_match_rows])
+                    close_cand.append(close_tok[no_match_rows])
+                    occ_cand.append(occ_tok[no_match_rows])
 
-                if left_parenthesis_idx != -1:
-                    is_left = (top.indices ==
-                               left_parenthesis_idx).long().reshape(-1)
-                    is_right = (top.indices ==
-                                right_parenthesis_idx).long().reshape(-1)
-                    close_tok = close_tok + is_left - is_right
+                rem_rows = atom_rows[can_match]
+                if rem_rows.numel() > 0:
+                    res_rem = res_tok[rem_rows]
+                    pos_rem = pos_tok[rem_rows]
+                    bel_rem = bel_tok[rem_rows]
+                    log_rem = log_tok[rem_rows]
+                    alive_rem = alive_tok[rem_rows]
+                    close_rem = close_tok[rem_rows]
+                    occ_rem = occ_tok[rem_rows]
+                    eq_rem = eq_mask[can_match]
 
-                last_token = res_tok[:, -1]
-                atom_sym_idx = self._get_last_atom_sym_idx(
-                    tokenizer, last_token, device=device
-                )
-
-                ended_mask = torch.logical_not(alive_tok)
-                if torch.any(ended_mask).item():
-                    pos_tok[ended_mask, -1] = -1
-                    seq_cand.append(res_tok[ended_mask])
-                    pos_cand.append(pos_tok[ended_mask])
-                    bel_cand.append(bel_tok[ended_mask])
-                    log_cand.append(log_tok[ended_mask])
-                    alive_cand.append(alive_tok[ended_mask])
-                    close_cand.append(close_tok[ended_mask])
-                    occ_cand.append(occ_tok[ended_mask])
-
-                atom_alive = torch.logical_and(alive_tok, atom_sym_idx != 0)
-                non_atom_alive = torch.logical_and(
-                    alive_tok, atom_sym_idx == 0)
-                if torch.any(non_atom_alive).item():
-                    pos_tok[non_atom_alive, -1] = -1
-                    seq_cand.append(res_tok[non_atom_alive])
-                    pos_cand.append(pos_tok[non_atom_alive])
-                    bel_cand.append(bel_tok[non_atom_alive])
-                    log_cand.append(log_tok[non_atom_alive])
-                    alive_cand.append(alive_tok[non_atom_alive])
-                    close_cand.append(close_tok[non_atom_alive])
-                    occ_cand.append(occ_tok[non_atom_alive])
-
-                if torch.any(atom_alive).item():
-                    atom_rows = torch.where(atom_alive)[0]
-                    eq_mask = self._build_eq_mask(
-                        atom_sym_idx[atom_rows],
-                        bel_tok[atom_rows],
-                        memory_symbol_idx,
-                        memory_padding,
-                        occ_tok[atom_rows],
+                    cls_logits = self.decode_cls_a_step(
+                        memory=memory[bel_rem],
+                        tgt=res_rem,
+                        token_pos=pos_rem[:, :-1],
+                        memory_padding=memory_padding[bel_rem],
+                        tgt_mask=generate_square_subsequent_mask(
+                            res_rem.shape[1], device
+                        ),
                     )
-                    can_match = torch.any(eq_mask, dim=-1)
+                    cls_logp = torch.log_softmax(cls_logits, dim=-1)
 
-                    no_match_rows = atom_rows[torch.logical_not(can_match)]
-                    if no_match_rows.numel() > 0:
-                        pos_tok[no_match_rows, -1] = -2
-                        seq_cand.append(res_tok[no_match_rows])
-                        pos_cand.append(pos_tok[no_match_rows])
-                        bel_cand.append(bel_tok[no_match_rows])
-                        log_cand.append(log_tok[no_match_rows])
-                        alive_cand.append(alive_tok[no_match_rows])
-                        close_cand.append(close_tok[no_match_rows])
-                        occ_cand.append(occ_tok[no_match_rows])
+                    res_cls = res_rem[:, None].repeat(1, 2, 1)
+                    pos_cls = pos_rem[:, None].repeat(1, 2, 1)
+                    bel_cls = bel_rem[:, None].repeat(1, 2)
+                    log_cls = log_rem[:, None] + cls_logp[:, :2]
+                    alive_cls = alive_rem[:, None].repeat(1, 2)
+                    close_cls = close_rem[:, None].repeat(1, 2)
+                    occ_cls = occ_rem[:, None].repeat(1, 2, 1)
+                    eq_cls = eq_rem[:, None].repeat(1, 2, 1)
+                    cls_idx = torch.LongTensor([0, 1]).to(device)
+                    cls_idx = cls_idx.unsqueeze(0).repeat(res_rem.shape[0], 1)
 
-                    rem_rows = atom_rows[can_match]
-                    if rem_rows.numel() > 0:
-                        res_rem = res_tok[rem_rows]
-                        pos_rem = pos_tok[rem_rows]
-                        bel_rem = bel_tok[rem_rows]
-                        log_rem = log_tok[rem_rows]
-                        alive_rem = alive_tok[rem_rows]
-                        close_rem = close_tok[rem_rows]
-                        occ_rem = occ_tok[rem_rows]
-                        eq_rem = eq_mask[can_match]
+                    cls_neg2 = cls_idx == 1
+                    if torch.any(cls_neg2).item():
+                        pos_cls[cls_neg2, -1] = -2
+                        seq_cand.append(res_cls[cls_neg2])
+                        pos_cand.append(pos_cls[cls_neg2])
+                        bel_cand.append(bel_cls[cls_neg2])
+                        log_cand.append(log_cls[cls_neg2])
+                        alive_cand.append(alive_cls[cls_neg2])
+                        close_cand.append(close_cls[cls_neg2])
+                        occ_cand.append(occ_cls[cls_neg2])
 
-                        cls_logits = self.decode_cls_a_step(
-                            memory=memory[bel_rem],
-                            tgt=res_rem,
-                            token_pos=pos_rem[:, :-1],
-                            memory_padding=memory_padding[bel_rem],
+                    cls_match = torch.logical_not(cls_neg2)
+                    if torch.any(cls_match).item():
+                        res_mt = res_cls[cls_match]
+                        pos_mt = pos_cls[cls_match]
+                        bel_mt = bel_cls[cls_match]
+                        log_mt = log_cls[cls_match]
+                        alive_mt = alive_cls[cls_match]
+                        close_mt = close_cls[cls_match]
+                        occ_mt = occ_cls[cls_match]
+                        eq_mt = eq_cls[cls_match]
+
+                        match_logits = self.decode_match_a_step(
+                            memory=memory[bel_mt],
+                            tgt=res_mt,
+                            token_pos=pos_mt[:, :-1],
+                            memory_padding=memory_padding[bel_mt],
                             tgt_mask=generate_square_subsequent_mask(
-                                res_rem.shape[1], device
+                                res_mt.shape[1], device
                             ),
                         )
-                        cls_logp = torch.log_softmax(cls_logits, dim=-1)
-
-                        cls_dup = 2
-                        res_cls = res_rem[:, None].repeat(1, cls_dup, 1).reshape(
-                            -1, res_rem.shape[1]
+                        masked_match = match_logits.masked_fill(
+                            torch.logical_not(eq_mt), float("-inf")
                         )
-                        pos_cls = pos_rem[:, None].repeat(1, cls_dup, 1).reshape(
-                            -1, pos_rem.shape[1]
+                        match_logp = torch.log_softmax(masked_match, dim=-1)
+                        mdup = min(masked_match.shape[-1], beam)
+                        mtop = torch.topk(
+                            match_logp, k=mdup, dim=-1, largest=True
                         )
-                        bel_cls = bel_rem[:, None].repeat(
-                            1, cls_dup).reshape(-1)
-                        log_cls = (log_rem[:, None] +
-                                   cls_logp[:, :2]).reshape(-1)
-                        alive_cls = alive_rem[:, None].repeat(
-                            1, cls_dup).reshape(-1)
-                        close_cls = close_rem[:, None].repeat(
-                            1, cls_dup).reshape(-1)
-                        occ_cls = occ_rem[:, None].repeat(1, cls_dup, 1).reshape(
-                            -1, occ_rem.shape[1]
-                        )
-                        eq_cls = eq_rem[:, None].repeat(1, cls_dup, 1).reshape(
-                            -1, eq_rem.shape[1]
-                        )
-                        cls_idx = torch.arange(cls_dup, device=device)
-                        cls_idx = cls_idx.unsqueeze(
-                            0).repeat(res_rem.shape[0], 1)
-                        cls_idx = cls_idx.reshape(-1)
 
-                        cls_neg2 = cls_idx == 1
-                        if torch.any(cls_neg2).item():
-                            pos_cls[cls_neg2, -1] = -2
-                            seq_cand.append(res_cls[cls_neg2])
-                            pos_cand.append(pos_cls[cls_neg2])
-                            bel_cand.append(bel_cls[cls_neg2])
-                            log_cand.append(log_cls[cls_neg2])
-                            alive_cand.append(alive_cls[cls_neg2])
-                            close_cand.append(close_cls[cls_neg2])
-                            occ_cand.append(occ_cls[cls_neg2])
+                        res_out = res_mt[:, None].repeat(1, mdup, 1)
+                        pos_out = pos_mt[:, None].repeat(1, mdup, 1)
+                        bel_out = bel_mt[:, None].repeat(1, mdup)
+                        log_out = log_mt[:, None] + mtop.values
+                        alive_out = alive_mt[:, None].repeat(1, mdup)
+                        close_out = close_mt[:, None].repeat(1, mdup)
+                        occ_out = occ_mt[:, None].repeat(1, mdup, 1)
 
-                        cls_match = torch.logical_not(cls_neg2)
-                        if torch.any(cls_match).item():
-                            res_mt = res_cls[cls_match]
-                            pos_mt = pos_cls[cls_match]
-                            bel_mt = bel_cls[cls_match]
-                            log_mt = log_cls[cls_match]
-                            alive_mt = alive_cls[cls_match]
-                            close_mt = close_cls[cls_match]
-                            occ_mt = occ_cls[cls_match]
-                            eq_mt = eq_cls[cls_match]
+                        chosen = mtop.indices
+                        pos_out[:, :, -1] = chosen
+                        ridx = torch.arange(res_mt.shape[0], device=device)
+                        ridx = ridx[:, None].expand(-1, mdup)
+                        cidx = torch.arange(mdup, device=device)
+                        cidx = cidx[None, :].expand(res_mt.shape[0], -1)
+                        occ_out[ridx, cidx, chosen] = True
 
-                            match_logits = self.decode_match_a_step(
-                                memory=memory[bel_mt],
-                                tgt=res_mt,
-                                token_pos=pos_mt[:, :-1],
-                                memory_padding=memory_padding[bel_mt],
-                                tgt_mask=generate_square_subsequent_mask(
-                                    res_mt.shape[1], device
-                                ),
-                            )
-                            masked_match = match_logits.masked_fill(
-                                torch.logical_not(eq_mt), float("-inf")
-                            )
-                            match_logp = torch.log_softmax(
-                                masked_match, dim=-1)
-                            mdup = min(masked_match.shape[-1], beam)
-                            mtop = torch.topk(
-                                match_logp, k=mdup, dim=-1, largest=True)
+                        seq_cand.append(res_out.reshape(-1, res_out.shape[-1]))
+                        pos_cand.append(pos_out.reshape(-1, pos_out.shape[-1]))
+                        bel_cand.append(bel_out.reshape(-1))
+                        log_cand.append(log_out.reshape(-1))
+                        alive_cand.append(alive_out.reshape(-1))
+                        close_cand.append(close_out.reshape(-1))
+                        occ_cand.append(occ_out.reshape(-1, occ_out.shape[-1]))
 
-                            res_out = res_mt[:, None].repeat(1, mdup, 1).reshape(
-                                -1, res_mt.shape[1]
-                            )
-                            pos_out = pos_mt[:, None].repeat(1, mdup, 1).reshape(
-                                -1, pos_mt.shape[1]
-                            )
-                            bel_out = bel_mt[:, None].repeat(
-                                1, mdup).reshape(-1)
-                            log_out = (log_mt[:, None] +
-                                       mtop.values).reshape(-1)
-                            alive_out = alive_mt[:, None].repeat(
-                                1, mdup).reshape(-1)
-                            close_out = close_mt[:, None].repeat(
-                                1, mdup).reshape(-1)
-                            occ_out = occ_mt[:, None].repeat(1, mdup, 1).reshape(
-                                -1, occ_mt.shape[1]
-                            )
+            res = torch.cat(seq_cand, dim=0)
+            token_pos = torch.cat(pos_cand, dim=0)
+            belong = torch.cat(bel_cand, dim=0)
+            log_logits = torch.cat(log_cand, dim=0)
+            alive = torch.cat(alive_cand, dim=0)
+            n_close = torch.cat(close_cand, dim=0)
+            occupied = torch.cat(occ_cand, dim=0)
 
-                            chosen = mtop.indices.reshape(-1)
-                            pos_out[:, -1] = chosen
-                            ridx = torch.arange(
-                                occ_out.shape[0], device=device)
-                            occ_out[ridx, chosen] = True
-
-                            seq_cand.append(res_out)
-                            pos_cand.append(pos_out)
-                            bel_cand.append(bel_out)
-                            log_cand.append(log_out)
-                            alive_cand.append(alive_out)
-                            close_cand.append(close_out)
-                            occ_cand.append(occ_out)
-
-                if len(seq_cand) == 0:
-                    break
-                res = torch.cat(seq_cand, dim=0)
-                token_pos = torch.cat(pos_cand, dim=0)
-                belong = torch.cat(bel_cand, dim=0)
-                log_logits = torch.cat(log_cand, dim=0)
-                alive = torch.cat(alive_cand, dim=0)
-                n_close = torch.cat(close_cand, dim=0)
-                occupied = torch.cat(occ_cand, dim=0)
-
-            illegal = (n_close < 0) | ((~alive) & (n_close != 0))
+            unfinished_memory = torch.any(
+                torch.logical_and(
+                    torch.logical_not(occupied),
+                    torch.logical_not(memory_padding[belong]),
+                ),
+                dim=-1,
+            )
+            illegal = (
+                (n_close < 0)
+                | ((~alive) & (n_close != 0))
+                | ((~alive) & unfinished_memory)
+            )
             log_logits[illegal] = float("-inf")
 
             sort_out = torch.sort(log_logits, descending=True)
