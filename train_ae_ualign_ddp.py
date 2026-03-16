@@ -13,8 +13,9 @@ from torch.utils.data.distributed import DistributedSampler
 
 from model.ualign import UAlign
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
-from utils.data_utils import check_early_stop, fix_seed, load_moles
-from utils.tokenlizer import DEFAULT_SP, Tokenizer
+from utils.data_utils import (
+    check_early_stop, fix_seed, load_moles, load_tokenizer_from_json
+)
 from utils.training import train_g2s_ddp, eval_g2s_ddp
 
 
@@ -280,8 +281,7 @@ if __name__ == "__main__":
             tokenizer = pickle.load(fin)
     else:
         assert args.token_path != "", "file containing all tokens are required"
-        with open(args.token_path) as fin:
-            tokenizer = Tokenizer(json.load(fin), DEFAULT_SP)
+        tokenizer = load_tokenizer_from_json(args.token_path)
 
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()

@@ -161,6 +161,13 @@ def col_fn_pretrain(data_batch):
     return col_fn_2dgraph(graph_data), reats
 
 
+def col_fn_pretrain_expalign(data_batch):
+    graph_data = [x[:4] for x in data_batch]
+    reats = [x[4] for x in data_batch]
+    atom_syms = [x[0]['atom_symbols'] for x in data_batch]
+    return col_fn_2dgraph(graph_data), reats, atom_syms
+
+
 class RetroDataset2D(torch.utils.data.Dataset):
     def __init__(self, rxns, aug_prob=0, rxn_class=None):
         super(RetroDataset2D, self).__init__()
@@ -244,6 +251,3 @@ def col_fn_Inference(data_batch):
     reats = [x[2] for x in data_batch]
 
     return col_fn_2dgraph(graph_data), st, reats
-
-
-# ==================== new ==========================

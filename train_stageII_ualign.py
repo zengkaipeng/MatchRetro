@@ -11,8 +11,8 @@ from torch.utils.data import DataLoader
 
 from model.ualign import UAlign
 from utils.Dataset import RetroDataset2D, col_fn_retro
-from utils.data_utils import check_early_stop, fix_seed
-from utils.tokenlizer import DEFAULT_SP, Tokenizer
+from utils.data_utils import check_early_stop, fix_seed, load_tokenizer_from_json
+from utils.tokenlizer import DEFAULT_SP
 from utils.training import eval_g2s, train_g2s
 
 
@@ -92,8 +92,7 @@ if __name__ == "__main__":
             sp_token = DEFAULT_SP | {f"<RXN>_{i}" for i in range(n_class)}
         else:
             sp_token = DEFAULT_SP
-        with open(args.token_path) as fin:
-            tokenizer = Tokenizer(json.load(fin), sp_token)
+        tokenizer = load_tokenizer_from_json(args.token_path, sp_token)
 
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()

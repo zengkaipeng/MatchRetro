@@ -10,8 +10,9 @@ from torch.optim.lr_scheduler import ExponentialLR
 
 from model.ualign import UAlign
 from utils.training import train_g2s, eval_g2s
-from utils.data_utils import fix_seed, check_early_stop, load_moles
-from utils.tokenlizer import DEFAULT_SP, Tokenizer
+from utils.data_utils import (
+    fix_seed, check_early_stop, load_moles, load_tokenizer_from_json
+)
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
 
 
@@ -118,8 +119,7 @@ if __name__ == '__main__':
             tokenizer = pickle.load(Fin)
     else:
         assert args.token_path != '', 'file containing all tokens are required'
-        with open(args.token_path) as Fin:
-            tokenizer = Tokenizer(json.load(Fin), DEFAULT_SP)
+        tokenizer = load_tokenizer_from_json(args.token_path)
 
     # Ensure vocabulary size matches the loaded tokenizer.
     model_arch = dict(model_arch)

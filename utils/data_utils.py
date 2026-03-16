@@ -1,10 +1,12 @@
 import os
+import json
 import pandas
 import torch
 import random
 import numpy as np
 from tqdm import tqdm
 from .chemistry_parse import clear_map_number
+from .tokenlizer import DEFAULT_SP, Tokenizer
 
 
 def check_early_stop(*args):
@@ -39,3 +41,15 @@ def load_moles(data_dir, part=None, verbose=False):
         if '.' in rea:
             reacts.add(rea)
     return sorted(list(moles)), sorted(list(reacts))
+
+
+def load_tokenizer_from_json(token_path, sp_token=DEFAULT_SP):
+    with open(token_path) as fin:
+        token_ctx = json.load(fin)
+    if isinstance(token_ctx, dict):
+        tokens = token_ctx["tokens"]
+        token_to_atom = token_ctx.get("token_to_symbols", None)
+        return Tokenizer(tokens, sp_token=sp_token, token_to_atom=token_to_atom)
+    if isinstance(token_ctx, list):
+        return Tokenizer(token_ctx, sp_token=sp_token)
+    raise TypeError("token file must be a dict or list")
