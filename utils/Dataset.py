@@ -187,9 +187,14 @@ class RetroDataset2D(torch.utils.data.Dataset):
 
         return temp_x
 
-    def get_random_aligned_r_p(self, reac, prod):
+    def get_random_aligned_r_p(self, reac, prod, return_reac_am=False):
         prod = self.random_prod(prod)
-        reac_wo_am = get_aligned_r_from_p(reac, prod, remove_am=True)
+        reac_wo_am = get_aligned_r_from_p(
+            reac, prod, remove_am=True, return_reac_am=return_reac_am
+        )
+        if return_reac_am:
+            reac_wo_am, reac_am_info = reac_wo_am
+            return prod, reac_wo_am, reac_am_info
         return prod, reac_wo_am
 
     def __getitem__(self, index):
@@ -208,6 +213,42 @@ def col_fn_retro(data_batch):
     graph_data = [x[:4] for x in data_batch]
     reats = [x[4] for x in data_batch]
     return col_fn_2dgraph(graph_data), reats
+
+
+class RetroDataset2DExpAlign(RetroDataset2D):
+    def __getitem__(self, index):
+        reac, prod = self.rxns[index].split('>>')
+        this_prod, this_reac, reac_am_info = self.get_random_aligned_r_p(
+            reac, prod, return_reac_am=True
+        )
+        graph, prod_am_idx = smiles2graph(this_prod, with_amap=True)
+        reac_am_idx = [
+            (prod_am_idx[am_number] if have_am and am_number in prod_am_idx else -2)
+            for am_number, have_am in reac_am_info
+        ]
+        rxn = None if self.rxn_cls is None else self.rxn_cls[index]
+        ret = ['<CLS>' if rxn is None else f'<RXN>_{rxn}']
+        ret.extend(smi_tokenizer(this_reac))
+        ret.append('<END>')
+        sp, acs = floyd(graph['edge_index'], graph['num_nodes'])
+        return graph, sp, acs, rxn, ret, reac_am_idx
+
+
+def col_fn_retro_expalign(data_batch):
+    graph_data = [x[:4] for x in data_batch]
+    reats = [x[4] for x in data_batch]
+    atom_syms = [x[0]['atom_symbols'] for x in data_batch]
+    reac_am_infos = [x[5] for x in data_batch]
+
+    batch_size = len(reac_am_infos)
+    max_len = max(len(x) for x in reac_am_infos)
+    reac_am_tensor = torch.ones(
+        (batch_size, max_len), dtype=torch.long
+    ) * -100
+    for idx, line in enumerate(reac_am_infos):
+        reac_am_tensor[idx, :len(line)] = torch.LongTensor(line)
+
+    return col_fn_2dgraph(graph_data), reats, atom_syms, reac_am_tensor
 
 
 class InferenceDataset2D(torch.utils.data.Dataset):

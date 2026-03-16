@@ -1,0 +1,255 @@
+import argparse
+import json
+import os
+import pickle
+import time
+
+import pandas
+import torch
+from torch.optim.lr_scheduler import ExponentialLR
+from torch.utils.data import DataLoader
+
+from model.expalign import ExpAlign
+from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
+from utils.data_utils import fix_seed, load_tokenizer_from_json
+from utils.tokenlizer import DEFAULT_SP
+from utils.training import eval_expalign_stage2, train_expalign_stage2
+
+
+def create_log_model(args):
+    ts_x = args.log_name if args.log_name != "" else str(time.time())
+    detail_log_folder = os.path.join(args.base_log, ts_x)
+    os.makedirs(detail_log_folder, exist_ok=True)
+    detail_log_dir = os.path.join(detail_log_folder, "log.json")
+    detail_model_dir = os.path.join(detail_log_folder, "model.pth")
+    token_path = os.path.join(detail_log_folder, "token.pkl")
+    return detail_log_dir, detail_model_dir, token_path
+
+
+def _read_split(data_path, split):
+    split_path = os.path.join(data_path, f"canonicalized_raw_{split}.csv")
+    return pandas.read_csv(split_path)
+
+
+def _read_rxn_class(df):
+    return df["class"].astype(int).tolist()
+
+
+def _should_early_stop(best_metric_ep, current_ep, history_len):
+    return all(current_ep - x >= history_len for x in best_metric_ep.values())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser("ExpAlign Stage-II Training")
+    parser.add_argument(
+        "--data_path",
+        required=True,
+        type=str,
+        help="directory containing canonicalized_raw_{train,val,test}.csv",
+    )
+    parser.add_argument(
+        "--model_arch_path",
+        required=True,
+        type=str,
+        help="json path containing ExpAlign architecture config",
+    )
+    parser.add_argument("--seed", type=int, default=2025, help="random seed")
+    parser.add_argument("--bs", type=int, default=512, help="batch size")
+    parser.add_argument("--epoch", type=int, default=200, help="max epoch")
+    parser.add_argument(
+        "--early_stop",
+        default=10,
+        type=int,
+        help="early-stop window (effective when >=5)",
+    )
+    parser.add_argument("--device", default=-1, type=int, help="cuda device id")
+    parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
+    parser.add_argument(
+        "--smiles_aug_prob",
+        type=float,
+        default=0.5,
+        help="smiles randomization probability for train split",
+    )
+    parser.add_argument(
+        "--cls_weight", type=float, default=1.0, help="weight for cls loss"
+    )
+    parser.add_argument(
+        "--match_weight", type=float, default=1.0, help="weight for match loss"
+    )
+    parser.add_argument("--base_log", default="log_stage2_expalign", type=str)
+    parser.add_argument("--token_path", type=str, default="")
+    parser.add_argument("--checkpoint", type=str, default="")
+    parser.add_argument("--token_ckpt", type=str, default="")
+    parser.add_argument("--lrgamma", type=float, default=1)
+    parser.add_argument("--warmup", type=int, default=4)
+    parser.add_argument("--num_worker", type=int, default=0)
+    parser.add_argument("--log_name", type=str, default="")
+    args = parser.parse_args()
+    print(args)
+
+    with open(args.model_arch_path) as fin:
+        model_arch = json.load(fin)
+    use_rxn_class = model_arch.get("n_class", None) is not None
+
+    if args.checkpoint != "":
+        assert args.token_ckpt != "", "require token_ckpt when checkpoint is given"
+        with open(args.token_ckpt, "rb") as fin:
+            tokenizer = pickle.load(fin)
+    else:
+        assert args.token_path != "", "file containing all tokens are required"
+        if use_rxn_class:
+            n_class = int(model_arch["n_class"])
+            sp_token = DEFAULT_SP | {f"<RXN>_{i}" for i in range(n_class)}
+        else:
+            sp_token = DEFAULT_SP
+        tokenizer = load_tokenizer_from_json(
+            args.token_path, sp_token, require_token_to_atom=True
+        )
+
+    model_arch = dict(model_arch)
+    model_arch["n_words"] = tokenizer.get_token_size()
+
+    train_df = _read_split(args.data_path, "train")
+    val_df = _read_split(args.data_path, "val")
+    test_df = _read_split(args.data_path, "test")
+    if use_rxn_class and "class" not in train_df.columns:
+        raise ValueError("model_arch uses n_class but dataset has no 'class' column")
+
+    train_set = RetroDataset2DExpAlign(
+        rxns=train_df["reactants>reagents>production"].tolist(),
+        rxn_class=_read_rxn_class(train_df) if use_rxn_class else None,
+        aug_prob=args.smiles_aug_prob,
+    )
+    val_set = RetroDataset2DExpAlign(
+        rxns=val_df["reactants>reagents>production"].tolist(),
+        rxn_class=_read_rxn_class(val_df) if use_rxn_class else None,
+        aug_prob=0,
+    )
+    test_set = RetroDataset2DExpAlign(
+        rxns=test_df["reactants>reagents>production"].tolist(),
+        rxn_class=_read_rxn_class(test_df) if use_rxn_class else None,
+        aug_prob=0,
+    )
+
+    train_loader = DataLoader(
+        train_set,
+        collate_fn=col_fn_retro_expalign,
+        batch_size=args.bs,
+        shuffle=True,
+        num_workers=args.num_worker,
+    )
+    val_loader = DataLoader(
+        val_set,
+        collate_fn=col_fn_retro_expalign,
+        batch_size=args.bs,
+        shuffle=False,
+        num_workers=args.num_worker,
+    )
+    test_loader = DataLoader(
+        test_set,
+        collate_fn=col_fn_retro_expalign,
+        batch_size=args.bs,
+        shuffle=False,
+        num_workers=args.num_worker,
+    )
+
+    if not torch.cuda.is_available() or args.device < 0:
+        device = torch.device("cpu")
+    else:
+        device = torch.device(f"cuda:{args.device}")
+
+    fix_seed(args.seed)
+    model = ExpAlign(**model_arch).to(device)
+    if args.checkpoint != "":
+        weight = torch.load(args.checkpoint, map_location=device)
+        model.load_state_dict(weight)
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    lr_scher = ExponentialLR(optimizer, args.lrgamma)
+
+    best_overall, best_ep = None, None
+    metric_best_val = {
+        "token_acc": -1.0,
+        "cls_acc": -1.0,
+        "match_acc": -1.0,
+        "overall_acc": -1.0,
+    }
+    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
+
+    log_dir, model_dir, token_dir = create_log_model(args)
+    log_info = {
+        "args": args.__dict__,
+        "model_arch": model_arch,
+        "train_loss": [],
+        "valid_metric": [],
+        "test_metric": [],
+    }
+
+    with open(log_dir, "w") as fout:
+        json.dump(log_info, fout, indent=4)
+    with open(token_dir, "wb") as fout:
+        pickle.dump(tokenizer, fout)
+
+    for ep in range(args.epoch):
+        print(f"[INFO] training at epoch {ep + 1}")
+        loss = train_expalign_stage2(
+            loader=train_loader,
+            model=model,
+            optimizer=optimizer,
+            tokenizer=tokenizer,
+            device=device,
+            pad="<PAD>",
+            unk="<UNK>",
+            cls_weight=args.cls_weight,
+            match_weight=args.match_weight,
+            warmup=(ep < args.warmup),
+        )
+        log_info["train_loss"].append(loss)
+
+        valid_metric = eval_expalign_stage2(
+            loader=val_loader,
+            model=model,
+            tokenizer=tokenizer,
+            pad="<PAD>",
+            end="<END>",
+            device=device,
+            unk="<UNK>",
+        )
+        test_metric = eval_expalign_stage2(
+            loader=test_loader,
+            model=model,
+            tokenizer=tokenizer,
+            pad="<PAD>",
+            end="<END>",
+            device=device,
+            unk="<UNK>",
+        )
+        log_info["valid_metric"].append(valid_metric)
+        log_info["test_metric"].append(test_metric)
+
+        print("[TRAIN]", log_info["train_loss"][-1])
+        print("[VALID]", log_info["valid_metric"][-1])
+        print("[TEST]", log_info["test_metric"][-1])
+
+        if ep >= args.warmup:
+            lr_scher.step()
+            print("[Lr]", lr_scher.get_last_lr())
+
+        with open(log_dir, "w") as fout:
+            json.dump(log_info, fout, indent=4)
+
+        for k, v in valid_metric.items():
+            if v > metric_best_val[k]:
+                metric_best_val[k] = v
+                metric_best_ep[k] = ep
+
+        if best_overall is None or valid_metric["overall_acc"] > best_overall:
+            best_overall, best_ep = valid_metric["overall_acc"], ep
+            torch.save(model.state_dict(), model_dir)
+
+        if args.early_stop >= 5 and ep > max(15, args.early_stop):
+            if _should_early_stop(metric_best_ep, ep, args.early_stop):
+                break
+
+    print("[BEST EP]", best_ep)
+    print("[BEST TEST]", log_info["test_metric"][best_ep])

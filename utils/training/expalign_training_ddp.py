@@ -5,7 +5,10 @@ from .common import (
     MetricCollector, MetricManager, calc_trans_loss, correct_trans_output,
     eval_seq_acc, warmup_lr_scheduler
 )
-from .expalign_training import _build_expalign_inputs, _calc_match_loss
+from .expalign_training import (
+    _build_expalign_inputs, _calc_match_loss, _build_expalign_stage2_inputs,
+    _calc_stage2_cls_loss, _calc_stage2_match_loss
+)
 
 
 def train_expalign_ae_ddp(
@@ -13,8 +16,6 @@ def train_expalign_ae_ddp(
     pad_token="<PAD>", warmup=False, verbose=False
 ):
     model = model.train()
-    model.module.cls_layer.requires_grad_(False)
-    model.module.lg_rep.requires_grad_(False)
 
     losses = MetricCollector("loss", type_fmt=":.3f")
     manager = MetricManager([losses])
@@ -80,8 +81,6 @@ def eval_expalign_ae_ddp(
     end_token="<END>", unk_token="<UNK>", verbose=False
 ):
     model = model.eval()
-    model.module.cls_layer.requires_grad_(False)
-    model.module.lg_rep.requires_grad_(False)
 
     trans_accs = MetricCollector("trans_acc", type_fmt=":.3f")
     manager = MetricManager([trans_accs])
@@ -120,6 +119,152 @@ def eval_expalign_ae_ddp(
 
         acc_num, acc_den = eval_seq_acc(token_pred, tgt_idx[:, 1:], False)
         trans_accs.update(val=acc_num, num=acc_den)
+        if verbose:
+            iterx.set_postfix_str(manager.summary_all())
+
+    return manager
+
+
+def train_expalign_stage2_ddp(
+    loader, model, optimizer, device, tokenizer, cls_weight=1.0, match_weight=1.0,
+    unk="<UNK>", pad_token="<PAD>", warmup=False, verbose=False
+):
+    model = model.train()
+    losses = MetricCollector("loss", type_fmt=":.3f")
+    manager = MetricManager([losses])
+    pad_idx = tokenizer.token2idx[pad_token]
+    unk_idx = tokenizer.token2idx[unk]
+
+    if warmup:
+        warmup_iters = len(loader) - 1
+        warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
+
+    iterx = tqdm(loader, desc="train") if verbose else loader
+    for graphs, tgt, atom_syms, reac_am_info in iterx:
+        graphs = graphs.to(device, non_blocking=True)
+        (
+            tgt_idx,
+            token_atom_idx,
+            token_pos,
+            graph_atom_idx,
+            tgt_padding_mask,
+            tgt_attn_mask,
+        ) = _build_expalign_stage2_inputs(
+            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad_token
+        )
+
+        assert torch.all(tgt_idx != unk_idx).item(), (
+            "Unknown tokens found, require matched tokenizer"
+        )
+
+        token_logits, cls_logits, match_logits = model(
+            G=graphs,
+            tgt=tgt_idx,
+            token_pos=token_pos,
+            tgt_mask=tgt_attn_mask,
+            tgt_key_padding_mask=tgt_padding_mask,
+        )
+
+        token_loss = calc_trans_loss(token_logits, tgt_idx[:, 1:], pad_idx, lbsm=0)
+        cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
+        match_loss = _calc_stage2_match_loss(
+            match_logits, token_atom_idx, token_pos, graph_atom_idx
+        )
+        loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
+
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
+        losses.update(loss.item())
+
+        if warmup:
+            warmup_sher.step()
+
+        if verbose:
+            iterx.set_postfix_str(manager.summary_all())
+
+    return manager
+
+
+def eval_expalign_stage2_ddp(
+    model, loader, device, tokenizer, pad_token="<PAD>", end_token="<END>",
+    unk_token="<UNK>", verbose=False
+):
+    model = model.eval()
+    manager = MetricManager([
+        MetricCollector("token_acc", type_fmt=":.3f"),
+        MetricCollector("cls_acc", type_fmt=":.3f"),
+        MetricCollector("match_acc", type_fmt=":.3f"),
+        MetricCollector("overall_acc", type_fmt=":.3f"),
+    ])
+
+    end_idx = tokenizer.token2idx[end_token]
+    pad_idx = tokenizer.token2idx[pad_token]
+    unk_idx = tokenizer.token2idx[unk_token]
+
+    iterx = tqdm(loader, desc="eval") if verbose else loader
+    for graphs, tgt, atom_syms, reac_am_info in iterx:
+        graphs = graphs.to(device, non_blocking=True)
+        (
+            tgt_idx,
+            token_atom_idx,
+            token_pos,
+            graph_atom_idx,
+            tgt_padding_mask,
+            tgt_attn_mask,
+        ) = _build_expalign_stage2_inputs(
+            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad_token
+        )
+        assert torch.all(tgt_idx != unk_idx).item(), (
+            "Unknown tokens found, require matched tokenizer"
+        )
+
+        with torch.no_grad():
+            token_logits, cls_logits, match_logits = model(
+                G=graphs,
+                tgt=tgt_idx,
+                token_pos=token_pos,
+                tgt_mask=tgt_attn_mask,
+                tgt_key_padding_mask=tgt_padding_mask,
+            )
+            token_pred = torch.argmax(token_logits, dim=-1)
+            token_pred = correct_trans_output(token_pred, end_idx, pad_idx)
+            token_ok = eval_seq_acc(token_pred, tgt_idx[:, 1:], True)
+
+            pos_shift = token_pos[:, 1:]
+            cls_valid = pos_shift != -1
+            cls_target = (pos_shift == -2).long()
+            cls_pred = torch.argmax(cls_logits, dim=-1)
+            cls_ok = torch.all(
+                torch.logical_or(torch.logical_not(cls_valid), cls_pred == cls_target),
+                dim=-1,
+            )
+
+            atom_shift = token_atom_idx[:, 1:]
+            eq_mask = atom_shift.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
+            eq_mask = torch.logical_and(eq_mask, atom_shift.unsqueeze(-1) != 0)
+            eq_mask = torch.logical_and(eq_mask, graph_atom_idx.unsqueeze(1) != 0)
+            masked_match_logits = match_logits.masked_fill(
+                torch.logical_not(eq_mask), float('-inf')
+            )
+            match_pred = torch.argmax(masked_match_logits, dim=-1)
+            match_valid = torch.logical_and(pos_shift != -1, pos_shift != -2)
+            match_ok = torch.all(
+                torch.logical_or(
+                    torch.logical_not(match_valid), match_pred == pos_shift
+                ),
+                dim=-1,
+            )
+            overall_ok = torch.logical_and(
+                token_ok.to(match_ok.device),
+                torch.logical_and(cls_ok, match_ok)
+            )
+
+        bs = token_ok.shape[0]
+        manager.metrics[0].update(token_ok.sum().item(), bs)
+        manager.metrics[1].update(cls_ok.sum().item(), bs)
+        manager.metrics[2].update(match_ok.sum().item(), bs)
+        manager.metrics[3].update(overall_ok.sum().item(), bs)
         if verbose:
             iterx.set_postfix_str(manager.summary_all())
 

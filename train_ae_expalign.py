@@ -127,6 +127,8 @@ if __name__ == "__main__":
     )
 
     model = ExpAlign(**model_arch).to(device)
+    model.cls_layer.requires_grad_(False)
+    model.lg_rep.requires_grad_(False)
     if args.checkpoint != "":
         weight = torch.load(args.checkpoint, map_location=device)
         model.load_state_dict(weight)

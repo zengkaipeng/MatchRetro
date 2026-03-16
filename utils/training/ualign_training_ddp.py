@@ -2,12 +2,10 @@ from tqdm import tqdm
 import numpy as np
 import torch
 
-from ..tensor_utils import (
-    generate_tgt_mask
-)
+from ..tensor_utils import generate_tgt_mask
 from .common import (
-    warmup_lr_scheduler, calc_trans_loss,
-    eval_seq_acc, correct_trans_output, MetricCollector, MetricManager
+    warmup_lr_scheduler, calc_trans_loss, eval_seq_acc,
+    correct_trans_output, MetricCollector, MetricManager
 )
 
 

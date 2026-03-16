@@ -1,6 +1,6 @@
 import numpy as np
 import torch
-from torch.nn.functional import nll_loss
+from torch.nn.functional import cross_entropy, nll_loss
 from tqdm import tqdm
 
 from .common import (
@@ -87,13 +87,93 @@ def _calc_match_loss(
     return batch_losses.mean()
 
 
+def _aggregate_loss_by_batch(token_losses, valid_mask):
+    batch_size = valid_mask.shape[0]
+    batch_idx = torch.arange(batch_size, device=valid_mask.device)
+    batch_idx = batch_idx.unsqueeze(1).expand_as(valid_mask)[valid_mask]
+    batch_losses = torch.zeros(
+        batch_size, dtype=token_losses.dtype, device=token_losses.device
+    )
+    batch_losses.index_add_(0, batch_idx, token_losses)
+    return batch_losses.mean()
+
+
+def _build_expalign_stage2_inputs(
+    graphs, tgt_tokens, atom_syms, reac_am_info, tokenizer, pad_token
+):
+    pad_idx = tokenizer.token2idx[pad_token]
+    tgt_idx, token_atom_idx = tokenizer.encode2d(
+        tgt_tokens, pad_token=pad_token, return_corr_atom=True
+    )
+    tgt_idx = torch.LongTensor(tgt_idx).to(graphs.batch_mask.device)
+    token_atom_idx = torch.LongTensor(token_atom_idx).to(graphs.batch_mask.device)
+    reac_am_info = reac_am_info.to(graphs.batch_mask.device)
+
+    bs, max_atom = graphs.batch_mask.shape
+    graph_atom_idx = tokenizer.encode_atom_2d(atom_syms, max_len=max_atom)
+    graph_atom_idx = torch.LongTensor(graph_atom_idx).to(graphs.batch_mask.device)
+
+    token_pos = torch.ones_like(token_atom_idx) * -1
+    atom_token_mask = token_atom_idx != 0
+    valid_reac_mask = reac_am_info != -100
+    if torch.any(atom_token_mask.sum(dim=1) != valid_reac_mask.sum(dim=1)):
+        raise ValueError(
+            "Number of atom tokens does not match number of aligned reactant atoms"
+        )
+    token_pos[atom_token_mask] = reac_am_info[valid_reac_mask]
+
+    tgt_padding_mask = tgt_idx == pad_idx
+    tgt_attn_mask = generate_cat_mask(
+        tgt_idx.shape[1] - 1, device=graphs.batch_mask.device
+    )
+
+    return tgt_idx, token_atom_idx, token_pos, graph_atom_idx, tgt_padding_mask, tgt_attn_mask
+
+
+def _calc_stage2_cls_loss(cls_logits, token_pos):
+    token_pos = token_pos[:, 1:]
+    cls_valid_mask = token_pos != -1
+    if not torch.any(cls_valid_mask):
+        return cls_logits.sum() * 0
+
+    cls_target = (token_pos == -2).long()
+    cls_losses = cross_entropy(
+        cls_logits[cls_valid_mask], cls_target[cls_valid_mask], reduction='none'
+    )
+    return _aggregate_loss_by_batch(cls_losses, cls_valid_mask)
+
+
+def _calc_stage2_match_loss(match_logits, token_atom_idx, token_pos, graph_atom_idx):
+    token_atom_idx = token_atom_idx[:, 1:]
+    token_pos = token_pos[:, 1:]
+
+    eq_mask = token_atom_idx.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
+    eq_mask = torch.logical_and(eq_mask, token_atom_idx.unsqueeze(-1) != 0)
+    eq_mask = torch.logical_and(eq_mask, graph_atom_idx.unsqueeze(1) != 0)
+
+    match_valid_mask = torch.logical_and(token_pos != -1, token_pos != -2)
+    if not torch.any(match_valid_mask):
+        return match_logits.sum() * 0
+
+    flat_logits = match_logits[match_valid_mask]
+    flat_mask = eq_mask[match_valid_mask]
+    if torch.any(torch.logical_not(torch.any(flat_mask, dim=-1))):
+        raise ValueError(
+            "Found train token without any matching atom symbol candidate in graph"
+        )
+
+    masked_logits = flat_logits.masked_fill(torch.logical_not(flat_mask), float('-inf'))
+    log_probs = torch.log_softmax(masked_logits, dim=-1)
+    labels = token_pos[match_valid_mask].long()
+    match_losses = nll_loss(log_probs, labels, reduction='none')
+    return _aggregate_loss_by_batch(match_losses, match_valid_mask)
+
+
 def train_expalign_ae(
     loader, model, optimizer, device, tokenizer, verbose=True,
     warmup=False, pad="<PAD>", unk="<UNK>"
 ):
     model = model.train()
-    model.cls_layer.requires_grad_(False)
-    model.lg_rep.requires_grad_(False)
 
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
@@ -156,8 +236,6 @@ def eval_expalign_ae(
     pad="<PAD>", unk="<UNK>", end="<END>"
 ):
     model = model.eval()
-    model.cls_layer.requires_grad_(False)
-    model.lg_rep.requires_grad_(False)
 
     end_idx = tokenizer.token2idx[end]
     pad_idx = tokenizer.token2idx[pad]
@@ -195,3 +273,145 @@ def eval_expalign_ae(
 
     trans_accs = torch.cat(trans_accs, dim=0).float()
     return trans_accs.mean().item()
+
+
+def train_expalign_stage2(
+    loader, model, optimizer, device, tokenizer, cls_weight=1.0, match_weight=1.0,
+    verbose=True, warmup=False, pad="<PAD>", unk="<UNK>"
+):
+    model = model.train()
+    pad_idx = tokenizer.token2idx[pad]
+    unk_idx = tokenizer.token2idx[unk]
+    train_loss = []
+
+    if warmup:
+        warmup_iters = len(loader) - 1
+        warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
+
+    iterx = tqdm(loader) if verbose else loader
+    for graphs, tgt, atom_syms, reac_am_info in iterx:
+        graphs = graphs.to(device)
+        (
+            tgt_idx,
+            token_atom_idx,
+            token_pos,
+            graph_atom_idx,
+            tgt_padding_mask,
+            tgt_attn_mask,
+        ) = _build_expalign_stage2_inputs(
+            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad
+        )
+
+        assert torch.all(tgt_idx != unk_idx).item(), (
+            "Unknown tokens found, require matched tokenizer"
+        )
+
+        token_logits, cls_logits, match_logits = model(
+            G=graphs,
+            tgt=tgt_idx,
+            token_pos=token_pos,
+            tgt_mask=tgt_attn_mask,
+            tgt_key_padding_mask=tgt_padding_mask,
+        )
+
+        token_loss = calc_trans_loss(token_logits, tgt_idx[:, 1:], pad_idx, lbsm=0)
+        cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
+        match_loss = _calc_stage2_match_loss(
+            match_logits, token_atom_idx, token_pos, graph_atom_idx
+        )
+        loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
+
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
+        train_loss.append(loss.item())
+
+        if warmup:
+            warmup_sher.step()
+
+    return np.mean(train_loss)
+
+
+def eval_expalign_stage2(
+    loader, model, device, tokenizer, verbose=True,
+    pad="<PAD>", unk="<UNK>", end="<END>"
+):
+    model = model.eval()
+    end_idx = tokenizer.token2idx[end]
+    pad_idx = tokenizer.token2idx[pad]
+    unk_idx = tokenizer.token2idx[unk]
+
+    token_accs, cls_accs, match_accs, overall_accs = [], [], [], []
+    iterx = tqdm(loader) if verbose else loader
+    for graphs, tgt, atom_syms, reac_am_info in iterx:
+        graphs = graphs.to(device)
+        (
+            tgt_idx,
+            token_atom_idx,
+            token_pos,
+            graph_atom_idx,
+            tgt_padding_mask,
+            tgt_attn_mask,
+        ) = _build_expalign_stage2_inputs(
+            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad
+        )
+        assert torch.all(tgt_idx != unk_idx).item(), (
+            "Unknown tokens found, require matched tokenizer"
+        )
+
+        with torch.no_grad():
+            token_logits, cls_logits, match_logits = model(
+                G=graphs,
+                tgt=tgt_idx,
+                token_pos=token_pos,
+                tgt_mask=tgt_attn_mask,
+                tgt_key_padding_mask=tgt_padding_mask,
+            )
+
+            token_pred = torch.argmax(token_logits, dim=-1)
+            token_pred = correct_trans_output(token_pred, end_idx, pad_idx)
+            token_ok = eval_seq_acc(token_pred, tgt_idx[:, 1:], True)
+
+            pos_shift = token_pos[:, 1:]
+            cls_valid = pos_shift != -1
+            cls_target = (pos_shift == -2).long()
+            cls_pred = torch.argmax(cls_logits, dim=-1)
+            cls_ok = torch.all(
+                torch.logical_or(torch.logical_not(cls_valid), cls_pred == cls_target),
+                dim=-1,
+            ).cpu()
+
+            atom_shift = token_atom_idx[:, 1:]
+            eq_mask = atom_shift.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
+            eq_mask = torch.logical_and(eq_mask, atom_shift.unsqueeze(-1) != 0)
+            eq_mask = torch.logical_and(eq_mask, graph_atom_idx.unsqueeze(1) != 0)
+
+            masked_match_logits = match_logits.masked_fill(
+                torch.logical_not(eq_mask), float('-inf')
+            )
+            match_pred = torch.argmax(masked_match_logits, dim=-1)
+            match_valid = torch.logical_and(pos_shift != -1, pos_shift != -2)
+            match_ok = torch.all(
+                torch.logical_or(
+                    torch.logical_not(match_valid), match_pred == pos_shift
+                ),
+                dim=-1,
+            ).cpu()
+
+            overall_ok = token_ok & cls_ok & match_ok
+
+        token_accs.append(token_ok)
+        cls_accs.append(cls_ok)
+        match_accs.append(match_ok)
+        overall_accs.append(overall_ok)
+
+    token_acc = torch.cat(token_accs, dim=0).float().mean().item()
+    cls_acc = torch.cat(cls_accs, dim=0).float().mean().item()
+    match_acc = torch.cat(match_accs, dim=0).float().mean().item()
+    overall_acc = torch.cat(overall_accs, dim=0).float().mean().item()
+    return {
+        "token_acc": token_acc,
+        "cls_acc": cls_acc,
+        "match_acc": match_acc,
+        "overall_acc": overall_acc,
+    }
