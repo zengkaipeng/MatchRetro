@@ -16,14 +16,6 @@ def check_early_stop(*args):
     return answer
 
 
-def get_recent_best(history, history_len):
-    if len(history) == 0:
-        raise ValueError("history must be non-empty")
-    if history_len <= 0:
-        raise ValueError("history_len must be positive")
-    return max(history[-history_len:])
-
-
 def fix_seed(seed):
     random.seed(seed)
     torch.manual_seed(seed)

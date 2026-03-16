@@ -66,14 +66,32 @@ if __name__ == "__main__":
         default=0.5,
         help="smiles randomization probability for train split",
     )
-    parser.add_argument("--base_log", default="log_stage2", type=str)
-    parser.add_argument("--token_path", type=str, default="")
-    parser.add_argument("--checkpoint", type=str, default="")
-    parser.add_argument("--token_ckpt", type=str, default="")
-    parser.add_argument("--lrgamma", type=float, default=1)
-    parser.add_argument("--warmup", type=int, default=4)
-    parser.add_argument("--num_worker", type=int, default=0)
-    parser.add_argument("--log_name", type=str, default="")
+    parser.add_argument(
+        "--base_log", default="log_stage2", type=str,
+        help="base directory for logs/checkpoints"
+    )
+    parser.add_argument(
+        "--token_path", type=str, default="",
+        help="json token file path (used when not loading tokenizer checkpoint)"
+    )
+    parser.add_argument(
+        "--checkpoint", type=str, default="",
+        help="model checkpoint path to resume from"
+    )
+    parser.add_argument(
+        "--token_ckpt", type=str, default="",
+        help="tokenizer checkpoint path (required with --checkpoint)"
+    )
+    parser.add_argument(
+        "--lrgamma", type=float, default=1,
+        help="gamma for ExponentialLR scheduler"
+    )
+    parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
+    parser.add_argument("--num_worker", type=int, default=0, help="dataloader workers")
+    parser.add_argument(
+        "--log_name", type=str, default="",
+        help="custom log folder name (defaults to timestamp)"
+    )
     args = parser.parse_args()
     print(args)
 
