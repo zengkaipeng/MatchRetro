@@ -218,14 +218,14 @@ def col_fn_retro(data_batch):
 class RetroDataset2DExpAlign(RetroDataset2D):
     def __getitem__(self, index):
         reac, prod = self.rxns[index].split('>>')
-        this_prod, this_reac, reac_am_info = self.get_random_aligned_r_p(
-            reac, prod, return_reac_am=True
-        )
+        this_prod, this_reac, reac_am_info = \
+            self.get_random_aligned_r_p(reac, prod, return_reac_am=True)
         graph, prod_am_idx = smiles2graph(this_prod, with_amap=True)
-        reac_am_idx = [
-            (prod_am_idx[am_number] if have_am and am_number in prod_am_idx else -2)
-            for am_number, have_am in reac_am_info
-        ]
+        reac_am_idx = [(
+            prod_am_idx[am_number]
+            if have_am and am_number in prod_am_idx else -2
+        ) for am_number, have_am in reac_am_info]
+
         rxn = None if self.rxn_cls is None else self.rxn_cls[index]
         ret = ['<CLS>' if rxn is None else f'<RXN>_{rxn}']
         ret.extend(smi_tokenizer(this_reac))
