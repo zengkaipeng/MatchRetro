@@ -1,0 +1,100 @@
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from rdkit import Chem
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from utils.tokenlizer import smi_tokenizer
+
+
+def _load_smiles_list(json_path: str):
+    with open(json_path, "r") as fin:
+        data = json.load(fin)
+    if not isinstance(data, list):
+        raise TypeError(f"{json_path} must contain a JSON list of SMILES")
+    for idx, item in enumerate(data):
+        if not isinstance(item, str):
+            raise TypeError(
+                f"{json_path}[{idx}] is not a string: {type(item).__name__}"
+            )
+    return data
+
+
+def _infer_atom_symbol(token: str):
+    mol = None
+    try:
+        mol = Chem.MolFromSmiles(token)
+    except Exception:
+        mol = None
+    if mol is None:
+        try:
+            mol = Chem.MolFromSmiles(token.upper())
+        except Exception:
+            mol = None
+    if mol is None or mol.GetNumAtoms() == 0:
+        return None
+    return mol.GetAtoms()[0].GetSymbol()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Generate token vocabulary JSON from one or more SMILES-list JSON "
+            "files. Usage: provide >=1 input JSON and 1 output JSON path."
+        )
+    )
+    parser.add_argument(
+        "paths",
+        nargs="+",
+        help=(
+            "Positional args: <input_json_1> ... <input_json_n> <output_json>. "
+            "Need at least 2 paths."
+        ),
+    )
+    args = parser.parse_args()
+
+    if len(args.paths) < 2:
+        parser.print_help()
+        print(
+            "\nHint: pass at least one input dataset json plus one output json."
+        )
+        return 1
+
+    input_paths = args.paths[:-1]
+    output_path = args.paths[-1]
+
+    token_set = set()
+    for path in input_paths:
+        smiles_list = _load_smiles_list(path)
+        for smi in smiles_list:
+            token_set.update(smi_tokenizer(smi))
+
+    token_set.add(".")
+    tokens = sorted(list(token_set))
+    token_to_symbols = {tok: _infer_atom_symbol(tok) for tok in tokens}
+
+    output_dir = os.path.dirname(output_path)
+    if output_dir != "":
+        os.makedirs(output_dir, exist_ok=True)
+
+    with open(output_path, "w") as fout:
+        json.dump(
+            {
+                "tokens": tokens,
+                "token_to_symbols": token_to_symbols,
+            },
+            fout,
+            indent=2,
+            ensure_ascii=False,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
