@@ -95,14 +95,44 @@ class Tokenizer:
             answer.append(res)
         return answer
 
+    def find_atom_sym_from_token_id_1d(self, token_ids):
+        if self.token_to_atom is None:
+            raise ValueError("find_atom_sym_from_token_id requires token_to_atom")
+        answer = []
+        for idx in token_ids:
+            tok = self.idx2token.get(idx, None)
+            atom_sym = None if tok is None else self.token_to_atom.get(tok, None)
+            answer.append(self.atom_sym_to_idx.get(atom_sym, 0))
+        return answer
+
+    def find_atom_sym_from_token_id_2d(self, token_ids_2d):
+        if self.token_to_atom is None:
+            raise ValueError("find_atom_sym_from_token_id requires token_to_atom")
+        answer = []
+        for line in token_ids_2d:
+            this_line = []
+            for idx in line:
+                if idx == 0:
+                    this_line.append(0)
+                    continue
+                tok = self.idx2token.get(idx, None)
+                atom_sym = None if tok is None else self.token_to_atom.get(tok, None)
+                this_line.append(self.atom_sym_to_idx.get(atom_sym, 0))
+            answer.append(this_line)
+        return answer
+
+    def find_atom_sym_from_token_id(self, token_ids):
+        if len(token_ids) == 0:
+            return []
+        if isinstance(token_ids[0], (list, tuple)):
+            return self.find_atom_sym_from_token_id_2d(token_ids)
+        return self.find_atom_sym_from_token_id_1d(token_ids)
+
     def decode_atom_1d(self, atom_idx):
         return [self.idx_to_atom_sym.get(x, None) for x in atom_idx]
 
-    def decode_atom_1d(self, atom_idx):
-        return self.decode_atom_1(atom_idx)
-
     def decode_atom_2d(self, atom_idx):
-        return [self.decode_atom_1(x) for x in atom_idx]
+        return [self.decode_atom_1d(x) for x in atom_idx]
 
 
 def smi_tokenizer(smi, use_ext=True):

@@ -58,7 +58,8 @@ class UAlign(torch.nn.Module):
             raise NotImplementedError(
                 f"Unsupported model '{model}'. Expected one of: gat, GTS."
             )
-        self.pe = PositionalEncoding(emb_size=dim, dropout=dropout, maxlen=max_len)
+        self.pe = PositionalEncoding(
+            emb_size=dim, dropout=dropout, maxlen=max_len)
 
         decoder_layer_module = torch.nn.TransformerDecoderLayer(
             d_model=dim,
@@ -107,6 +108,52 @@ class UAlign(torch.nn.Module):
             memory_key_padding_mask=memory_pad,
             tgt_key_padding_mask=tgt_key_padding_mask,
         )
+
+    def decode_seq(
+        self,
+        G,
+        res,
+        padding_idx,
+        end_idx,
+        max_len=400,
+    ):
+        memory, memory_padding = self.encode(G)
+        bs, device = memory.shape[0], memory.device
+        log_logits = torch.zeros(bs, device=device)
+        alive = torch.ones(bs, dtype=torch.bool, device=device)
+
+        for _ in range(max_len):
+            if not torch.any(alive).item():
+                break
+
+            res_alive = res[alive]
+            out = torch.log_softmax(
+                self.decode_a_step(
+                    memory=memory[alive],
+                    seq=res_alive,
+                    tgt_mask=generate_square_subsequent_mask(
+                        res_alive.shape[1], device
+                    ),
+                    memory_key_padding_mask=memory_padding[alive],
+                )[:, -1],
+                dim=-1,
+            )
+            pred = torch.argmax(out, dim=-1)
+            pred_log = out[torch.arange(pred.shape[0], device=device), pred]
+
+            to_pad = torch.full(
+                (bs,), padding_idx, dtype=torch.long, device=device
+            )
+            to_pad[alive] = pred
+            res = torch.cat([res, to_pad.unsqueeze(-1)], dim=-1)
+
+            log_add = torch.zeros(bs, device=device)
+            log_add[alive] = pred_log
+            log_logits = log_logits + log_add
+
+            alive[alive] = pred != end_idx
+
+        return res, log_logits
 
     def beam_search(
         self,
