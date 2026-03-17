@@ -56,7 +56,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", default=-1, type=int, help="cuda device id")
     parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
     parser.add_argument(
-        "--base_log", default="log_ae_expalign", type=str,
+        "--base_log", default="log_expaling_ae", type=str,
         help="base directory for logs/checkpoints"
     )
     parser.add_argument(

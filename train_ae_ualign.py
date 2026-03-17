@@ -73,7 +73,7 @@ if __name__ == '__main__':
     )
 
     parser.add_argument(
-        '--base_log', default='log_ae', type=str,
+        '--base_log', default='log_ualign_ae', type=str,
         help='the base dir of logging'
     )
     parser.add_argument(

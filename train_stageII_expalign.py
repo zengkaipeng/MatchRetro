@@ -80,7 +80,7 @@ if __name__ == "__main__":
         "--match_weight", type=float, default=1.0, help="weight for match loss"
     )
     parser.add_argument(
-        "--base_log", default="log_stage2_expalign", type=str,
+        "--base_log", default="log_expalign", type=str,
         help="base directory for logs/checkpoints"
     )
     parser.add_argument(

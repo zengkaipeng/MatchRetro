@@ -240,7 +240,7 @@ if __name__ == "__main__":
         help="smiles randomization probability for train split",
     )
     parser.add_argument(
-        "--base_log", default="log_stage2_ddp", type=str,
+        "--base_log", default="log_ualign", type=str,
         help="base directory for logs/checkpoints"
     )
     parser.add_argument(

@@ -214,7 +214,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--base_log",
-        default="ddp_pretrain",
+        default="log_ualign_ae",
         type=str,
         help="base directory for logs/checkpoints",
     )
