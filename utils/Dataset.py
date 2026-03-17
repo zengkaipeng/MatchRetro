@@ -292,3 +292,20 @@ def col_fn_Inference(data_batch):
     reats = [x[2] for x in data_batch]
 
     return col_fn_2dgraph(graph_data), st, reats
+
+
+def col_fn_Inference_expalign(data_batch):
+    gdata, rcls = [], []
+    for x in data_batch:
+        gdata.extend(x[0])
+        rcls.extend(x[1])
+
+    graph_data = []
+    for idx, x in enumerate(gdata):
+        sp, acs = floyd(x['edge_index'], x['num_nodes'])
+        graph_data.append((x, sp, acs, rcls[idx]))
+
+    st = ['<CLS>' if x is None else f'<RXN>_{x}' for x in rcls]
+    reats = [x[2] for x in data_batch]
+    atom_syms = [x['atom_symbols'] for x in gdata]
+    return col_fn_2dgraph(graph_data), st, atom_syms, reats

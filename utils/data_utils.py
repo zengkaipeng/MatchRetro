@@ -64,3 +64,26 @@ def load_tokenizer_from_json(
     if isinstance(token_ctx, list):
         return Tokenizer(token_ctx, sp_token=sp_token)
     raise TypeError("token file must be a dict or list")
+
+
+def load_inference_data(
+    data_dir, verbose=True, start_id=1,
+    end_id=-1, return_range=False
+):
+    df_train = pandas.read_csv(data_dir)
+    prods, rxns, cs = [], [], []
+    if end_id < 0 or end_id > len(df_train):
+        end_id = len(df_train)
+    real_data = df_train.iloc[start_id - 1: end_id]
+    iter_x = tqdm(real_data.iterrows(), total=len(real_data)) \
+        if verbose else real_data.iterrows()
+    for idx, resu in iter_x:
+        rea, prd = resu['reactants>reagents>production'].strip().split('>>')
+        cs.append(resu.get('class', None))
+        resu['answer'] = clear_map_number(rea)
+        prods.append(prd)
+        rxns.append(resu)
+    if not return_range:
+        return prods, cs, rxns
+    else:
+        return prods, cs, rxns, start_id, end_id
