@@ -351,7 +351,8 @@ def train_expalign_stage2(
         )
         cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
         match_loss = _calc_stage2_match_loss(
-            match_logits, token_atom_idx[:, 1:], token_pos[:, 1:], graph_atom_idx
+            match_logits, token_atom_idx[:, 1:], 
+            token_pos[:, 1:], graph_atom_idx
         )
         loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
 

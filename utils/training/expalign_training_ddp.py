@@ -147,8 +147,8 @@ def eval_expalign_ae_ddp(
 
 
 def train_expalign_stage2_ddp(
-    loader, model, optimizer, device, tokenizer, cls_weight=1.0, match_weight=1.0,
-    unk="<UNK>", pad_token="<PAD>", warmup=False, verbose=False
+    loader, model, optimizer, device, tokenizer, cls_weight=1.0, verbose=False,
+    match_weight=1.0, unk="<UNK>", pad_token="<PAD>", warmup=False
 ):
     model = model.train()
     losses = MetricCollector("loss", type_fmt=":.3f")
@@ -282,8 +282,7 @@ def eval_expalign_stage2_ddp(
             atom_shift = token_atom_idx[:, 1:]
             eq_mask = atom_shift.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
             eq_mask = torch.logical_and(eq_mask, atom_shift.unsqueeze(-1) != 0)
-            eq_mask = torch.logical_and(
-                eq_mask, graph_atom_idx.unsqueeze(1) != 0)
+            eq_mask = torch.logical_and(eq_mask, graph_atom_idx[:, None] != 0)
             masked_match_logits = match_logits.masked_fill(
                 torch.logical_not(eq_mask), float('-inf')
             )
