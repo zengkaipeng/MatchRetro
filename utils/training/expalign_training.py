@@ -9,16 +9,22 @@ from .common import (
 from ..tensor_utils import generate_cat_mask
 
 
-def _build_expalign_inputs(graphs, tgt_tokens, atom_syms, tokenizer, pad_token):
+def _build_expalign_ae_inputs(
+    graphs, tgt_tokens, atom_syms, tokenizer, pad_token, device, non_blocking=False
+):
     pad_idx = tokenizer.token2idx[pad_token]
     tgt_idx, token_atom_idx = tokenizer.encode2d(
         tgt_tokens, pad_token=pad_token, return_corr_atom=True
     )
-    tgt_idx = torch.LongTensor(tgt_idx).to(graphs.batch_mask.device)
-    token_atom_idx = torch.LongTensor(token_atom_idx).to(graphs.batch_mask.device)
+    tgt_idx = torch.LongTensor(tgt_idx).to(
+        device=device, non_blocking=non_blocking
+    )
+    token_atom_idx = torch.LongTensor(token_atom_idx).to(
+        device=device, non_blocking=non_blocking
+    )
 
     bs, max_atom = graphs.batch_mask.shape
-    idx_place_holder = torch.arange(max_atom, device=graphs.batch_mask.device)
+    idx_place_holder = torch.arange(max_atom, device=device)
     idx_place_holder = idx_place_holder.unsqueeze(0).repeat(bs, 1)
 
     token_pos = torch.ones_like(token_atom_idx) * -1
@@ -30,12 +36,12 @@ def _build_expalign_inputs(graphs, tgt_tokens, atom_syms, tokenizer, pad_token):
     token_pos[atom_token_mask] = idx_place_holder[graphs.batch_mask]
 
     graph_atom_idx = tokenizer.encode_atom_2d(atom_syms, max_len=max_atom)
-    graph_atom_idx = torch.LongTensor(graph_atom_idx).to(graphs.batch_mask.device)
+    graph_atom_idx = torch.LongTensor(graph_atom_idx).to(
+        device=device, non_blocking=non_blocking
+    )
 
     tgt_padding_mask = tgt_idx == pad_idx
-    tgt_attn_mask = generate_cat_mask(
-        tgt_idx.shape[1] - 1, device=graphs.batch_mask.device
-    )
+    tgt_attn_mask = generate_cat_mask(tgt_idx.shape[1] - 1, device=device)
 
     return (
         tgt_idx,
@@ -73,7 +79,9 @@ def _calc_match_loss(
             "Found atom token without any matching atom symbol candidate in graph"
         )
 
-    masked_logits = flat_logits.masked_fill(torch.logical_not(flat_mask), float('-inf'))
+    masked_logits = flat_logits.masked_fill(
+        torch.logical_not(flat_mask), float('-inf')
+    )
     match_log_probs = torch.log_softmax(masked_logits, dim=-1)
     match_labels = idx_place_holder[graph_mask]
     token_losses = nll_loss(match_log_probs, match_labels, reduction='none')
@@ -99,19 +107,32 @@ def _aggregate_loss_by_batch(token_losses, valid_mask):
 
 
 def _build_expalign_stage2_inputs(
-    graphs, tgt_tokens, atom_syms, reac_am_info, tokenizer, pad_token
+    graphs,
+    tgt_tokens,
+    atom_syms,
+    reac_am_info,
+    tokenizer,
+    pad_token,
+    device,
+    non_blocking=False,
 ):
     pad_idx = tokenizer.token2idx[pad_token]
     tgt_idx, token_atom_idx = tokenizer.encode2d(
         tgt_tokens, pad_token=pad_token, return_corr_atom=True
     )
-    tgt_idx = torch.LongTensor(tgt_idx).to(graphs.batch_mask.device)
-    token_atom_idx = torch.LongTensor(token_atom_idx).to(graphs.batch_mask.device)
-    reac_am_info = reac_am_info.to(graphs.batch_mask.device)
+    tgt_idx = torch.LongTensor(tgt_idx).to(
+        device=device, non_blocking=non_blocking
+    )
+    token_atom_idx = torch.LongTensor(token_atom_idx).to(
+        device=device, non_blocking=non_blocking
+    )
+    reac_am_info = reac_am_info.to(device=device, non_blocking=non_blocking)
 
     bs, max_atom = graphs.batch_mask.shape
     graph_atom_idx = tokenizer.encode_atom_2d(atom_syms, max_len=max_atom)
-    graph_atom_idx = torch.LongTensor(graph_atom_idx).to(graphs.batch_mask.device)
+    graph_atom_idx = torch.LongTensor(graph_atom_idx).to(
+        device=device, non_blocking=non_blocking
+    )
 
     token_pos = torch.ones_like(token_atom_idx) * -1
     atom_token_mask = token_atom_idx != 0
@@ -123,9 +144,7 @@ def _build_expalign_stage2_inputs(
     token_pos[atom_token_mask] = reac_am_info[valid_reac_mask]
 
     tgt_padding_mask = tgt_idx == pad_idx
-    tgt_attn_mask = generate_cat_mask(
-        tgt_idx.shape[1] - 1, device=graphs.batch_mask.device
-    )
+    tgt_attn_mask = generate_cat_mask(tgt_idx.shape[1] - 1, device=device)
 
     return tgt_idx, token_atom_idx, token_pos, graph_atom_idx, tgt_padding_mask, tgt_attn_mask
 
@@ -162,7 +181,8 @@ def _calc_stage2_match_loss(match_logits, token_atom_idx, token_pos, graph_atom_
             "Found train token without any matching atom symbol candidate in graph"
         )
 
-    masked_logits = flat_logits.masked_fill(torch.logical_not(flat_mask), float('-inf'))
+    masked_logits = flat_logits.masked_fill(
+        torch.logical_not(flat_mask), float('-inf'))
     log_probs = torch.log_softmax(masked_logits, dim=-1)
     labels = token_pos[match_valid_mask].long()
     match_losses = nll_loss(log_probs, labels, reduction='none')
@@ -194,7 +214,9 @@ def train_expalign_ae(
             idx_place_holder,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_inputs(graphs, tgt, atom_syms, tokenizer, pad)
+        ) = _build_expalign_ae_inputs(
+            graphs, tgt, atom_syms, tokenizer, pad, device=device
+        )
 
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
@@ -253,7 +275,9 @@ def eval_expalign_ae(
             _,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_inputs(graphs, tgt, atom_syms, tokenizer, pad)
+        ) = _build_expalign_ae_inputs(
+            graphs, tgt, atom_syms, tokenizer, pad, device=device
+        )
 
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
@@ -299,7 +323,7 @@ def train_expalign_stage2(
             tgt_padding_mask,
             tgt_attn_mask,
         ) = _build_expalign_stage2_inputs(
-            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad
+            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad, device=device
         )
 
         assert torch.all(tgt_idx != unk_idx).item(), (
@@ -314,7 +338,8 @@ def train_expalign_stage2(
             tgt_key_padding_mask=tgt_padding_mask,
         )
 
-        token_loss = calc_trans_loss(token_logits, tgt_idx[:, 1:], pad_idx, lbsm=0)
+        token_loss = calc_trans_loss(
+            token_logits, tgt_idx[:, 1:], pad_idx, lbsm=0)
         cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
         match_loss = _calc_stage2_match_loss(
             match_logits, token_atom_idx, token_pos, graph_atom_idx
@@ -353,7 +378,7 @@ def eval_expalign_stage2(
             tgt_padding_mask,
             tgt_attn_mask,
         ) = _build_expalign_stage2_inputs(
-            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad
+            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad, device=device
         )
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
@@ -377,14 +402,16 @@ def eval_expalign_stage2(
             cls_target = (pos_shift == -2).long()
             cls_pred = torch.argmax(cls_logits, dim=-1)
             cls_ok = torch.all(
-                torch.logical_or(torch.logical_not(cls_valid), cls_pred == cls_target),
+                torch.logical_or(torch.logical_not(
+                    cls_valid), cls_pred == cls_target),
                 dim=-1,
             ).cpu()
 
             atom_shift = token_atom_idx[:, 1:]
             eq_mask = atom_shift.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
             eq_mask = torch.logical_and(eq_mask, atom_shift.unsqueeze(-1) != 0)
-            eq_mask = torch.logical_and(eq_mask, graph_atom_idx.unsqueeze(1) != 0)
+            eq_mask = torch.logical_and(
+                eq_mask, graph_atom_idx.unsqueeze(1) != 0)
 
             masked_match_logits = match_logits.masked_fill(
                 torch.logical_not(eq_mask), float('-inf')

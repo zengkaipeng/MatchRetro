@@ -6,8 +6,11 @@ from .common import (
     eval_seq_acc, warmup_lr_scheduler
 )
 from .expalign_training import (
-    _build_expalign_inputs, _calc_match_loss, _build_expalign_stage2_inputs,
-    _calc_stage2_cls_loss, _calc_stage2_match_loss
+    _build_expalign_ae_inputs,
+    _build_expalign_stage2_inputs,
+    _calc_match_loss,
+    _calc_stage2_cls_loss,
+    _calc_stage2_match_loss,
 )
 
 
@@ -37,7 +40,15 @@ def train_expalign_ae_ddp(
             idx_place_holder,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_inputs(graphs, tgt, atom_syms, tokenizer, pad_token)
+        ) = _build_expalign_ae_inputs(
+            graphs,
+            tgt,
+            atom_syms,
+            tokenizer,
+            pad_token,
+            device=device,
+            non_blocking=True,
+        )
 
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
@@ -100,7 +111,15 @@ def eval_expalign_ae_ddp(
             _,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_inputs(graphs, tgt, atom_syms, tokenizer, pad_token)
+        ) = _build_expalign_ae_inputs(
+            graphs,
+            tgt,
+            atom_syms,
+            tokenizer,
+            pad_token,
+            device=device,
+            non_blocking=True,
+        )
 
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
@@ -150,7 +169,14 @@ def train_expalign_stage2_ddp(
             tgt_padding_mask,
             tgt_attn_mask,
         ) = _build_expalign_stage2_inputs(
-            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad_token
+            graphs,
+            tgt,
+            atom_syms,
+            reac_am_info,
+            tokenizer,
+            pad_token,
+            device=device,
+            non_blocking=True,
         )
 
         assert torch.all(tgt_idx != unk_idx).item(), (
@@ -213,7 +239,14 @@ def eval_expalign_stage2_ddp(
             tgt_padding_mask,
             tgt_attn_mask,
         ) = _build_expalign_stage2_inputs(
-            graphs, tgt, atom_syms, reac_am_info, tokenizer, pad_token
+            graphs,
+            tgt,
+            atom_syms,
+            reac_am_info,
+            tokenizer,
+            pad_token,
+            device=device,
+            non_blocking=True,
         )
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
