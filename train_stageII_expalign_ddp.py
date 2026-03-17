@@ -113,7 +113,7 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
     model = ExpAlign(**model_arch).to(device)
     if args.checkpoint != "":
         weight = torch.load(args.checkpoint, map_location=device)
-        model.load_state_dict(weight)
+        model.load_state_dict(weight, strict=args.strict_load)
 
     model = torch.nn.parallel.DistributedDataParallel(
         model, device_ids=[worker_idx], output_device=worker_idx
@@ -270,6 +270,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--checkpoint", type=str, default="",
         help="model checkpoint path to resume from"
+    )
+    parser.add_argument(
+        "--strict_load",
+        action="store_true",
+        help="load checkpoint with strict=True (default: strict=False)",
     )
     parser.add_argument(
         "--token_ckpt", type=str, default="",

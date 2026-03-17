@@ -89,6 +89,11 @@ if __name__ == "__main__":
         help="model checkpoint path to resume from"
     )
     parser.add_argument(
+        "--strict_load",
+        action="store_true",
+        help="load checkpoint with strict=True (default: strict=False)",
+    )
+    parser.add_argument(
         "--token_ckpt", type=str, default="",
         help="tokenizer checkpoint path (required with --checkpoint)"
     )
@@ -180,7 +185,7 @@ if __name__ == "__main__":
     model = ExpAlign(**model_arch).to(device)
     if args.checkpoint != "":
         weight = torch.load(args.checkpoint, map_location=device)
-        model.load_state_dict(weight)
+        model.load_state_dict(weight, strict=args.strict_load)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
