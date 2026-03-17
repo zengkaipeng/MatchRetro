@@ -41,20 +41,10 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
         self.dropout = torch.nn.Dropout(dropout)
         self.in_proj = torch.nn.Linear(embed_dim, 3 * embed_dim, bias=bias)
         self.out_proj = torch.nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.register_buffer("freqs_cos", None, persistent=False)
-        self.register_buffer("freqs_sin", None, persistent=False)
 
-    def _update_rope_cache(self, seq_len: int, device: torch.device):
-        need_new_cache = (
-            self.freqs_cos is None
-            or self.freqs_sin is None
-            or self.freqs_cos.size(0) < seq_len
-            or self.freqs_cos.device != device
-            or self.freqs_sin.device != device
-        )
-        if not need_new_cache:
-            return
-
+    def _build_rope_freqs(
+        self, seq_len: int, device: torch.device, dtype: torch.dtype
+    ):
         inv_freq = 1.0 / (
             self.rope_base
             ** (
@@ -64,8 +54,9 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
         )
         positions = torch.arange(seq_len, device=device, dtype=torch.float32)
         freqs = torch.outer(positions, inv_freq)
-        self.freqs_cos = torch.repeat_interleave(torch.cos(freqs), 2, dim=-1)
-        self.freqs_sin = torch.repeat_interleave(torch.sin(freqs), 2, dim=-1)
+        cos = torch.repeat_interleave(torch.cos(freqs), 2, dim=-1).to(dtype=dtype)
+        sin = torch.repeat_interleave(torch.sin(freqs), 2, dim=-1).to(dtype=dtype)
+        return cos, sin
 
     def _rotate_qk(
         self,
@@ -96,9 +87,11 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
             position_idx = torch.cat([left_pos, right_pos], dim=0)
 
         max_position = int(position_idx.max().item())
-        self._update_rope_cache(seq_len=max_position + 1, device=q.device)
-        cos = self.freqs_cos[position_idx].to(dtype=q.dtype)
-        sin = self.freqs_sin[position_idx].to(dtype=q.dtype)
+        cos_full, sin_full = self._build_rope_freqs(
+            seq_len=max_position + 1, device=q.device, dtype=q.dtype
+        )
+        cos = cos_full[position_idx]
+        sin = sin_full[position_idx]
         q = _apply_rope(q, cos, sin)
         k = _apply_rope(k, cos, sin)
         return q, k

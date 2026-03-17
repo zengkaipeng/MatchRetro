@@ -119,7 +119,9 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
         model.load_state_dict(weight, strict=args.strict_load)
 
     model = torch.nn.parallel.DistributedDataParallel(
-        model, device_ids=[worker_idx], output_device=worker_idx
+        model,
+        device_ids=[worker_idx],
+        output_device=worker_idx,
     )
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
