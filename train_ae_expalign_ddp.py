@@ -43,7 +43,9 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
     device = torch.device(f"cuda:{worker_idx}")
     verbose = worker_idx == 0
 
-    train_moles, train_reac = load_moles(args.train_data_path, "train", verbose)
+    train_moles, train_reac = load_moles(
+        args.train_data_path, part=None, verbose=verbose
+    )
     with open(args.valid_data_path) as fin:
         valid_smiles = json.load(fin)
 
@@ -164,7 +166,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser("ExpAlign AE Training DDP")
     parser.add_argument(
         "--train_data_path", required=True, type=str,
-        help="directory containing canonicalized_raw_train.csv"
+        help="single csv file path containing training reactions"
     )
     parser.add_argument(
         "--valid_data_path", required=True, type=str,

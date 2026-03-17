@@ -33,7 +33,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser("ExpAlign AE Training")
     parser.add_argument(
         "--train_data_path", required=True, type=str,
-        help="directory containing canonicalized_raw_train.csv"
+        help="single csv file path containing training reactions"
     )
     parser.add_argument(
         "--valid_data_path", required=True, type=str,
@@ -105,7 +105,9 @@ if __name__ == "__main__":
         device = torch.device(f"cuda:{args.device}")
 
     fix_seed(args.seed)
-    train_moles, train_reacts = load_moles(args.train_data_path, "train", True)
+    train_moles, train_reacts = load_moles(
+        args.train_data_path, part=None, verbose=True
+    )
     train_set = TransDataset(train_moles, train_reacts)
 
     with open(args.valid_data_path) as fin:

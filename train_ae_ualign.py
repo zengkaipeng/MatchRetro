@@ -37,7 +37,7 @@ if __name__ == '__main__':
     # data / training settings
     parser.add_argument(
         '--train_data_path', required=True, type=str,
-        help='the path containing dataset'
+        help='single csv file path containing training reactions'
     )
     parser.add_argument(
         '--valid_data_path', required=True, type=str,
@@ -135,7 +135,9 @@ if __name__ == '__main__':
 
     fix_seed(args.seed)
 
-    train_moles, train_reacts = load_moles(args.train_data_path, 'train', True)
+    train_moles, train_reacts = load_moles(
+        args.train_data_path, part=None, verbose=True
+    )
     train_set = TransDataset(train_moles, train_reacts)
 
     with open(args.valid_data_path) as Fin:
