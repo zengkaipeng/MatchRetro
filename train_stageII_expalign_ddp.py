@@ -19,9 +19,12 @@ from utils.tokenlizer import DEFAULT_SP
 from utils.training import eval_expalign_stage2_ddp, train_expalign_stage2_ddp
 
 
-def create_log_model(args):
+def create_log_model(args, model_type=None):
     ts_x = args.log_name if args.log_name != "" else str(time.time())
-    detail_log_folder = os.path.join(args.base_log, ts_x)
+    if model_type is not None:
+        detail_log_folder = os.path.join(args.base_log, model_type, ts_x)
+    else:
+        detail_log_folder = os.path.join(args.base_log, ts_x)
     os.makedirs(detail_log_folder, exist_ok=True)
     detail_log_dir = os.path.join(detail_log_folder, "log.json")
     detail_model_dir = os.path.join(detail_log_folder, "model.pth")
@@ -317,7 +320,9 @@ if __name__ == "__main__":
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
 
-    log_dir, model_dir, token_dir = create_log_model(args)
+    log_dir, model_dir, token_dir = create_log_model(
+        args, model_arch.get("model", None)
+    )
     with open(token_dir, "wb") as fout:
         pickle.dump(tokenizer, fout)
 

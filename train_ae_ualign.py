@@ -16,13 +16,16 @@ from utils.data_utils import (
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
 
 
-def create_log_model(args):
+def create_log_model(args, model_type=None):
     """
     Returns log/model/token directories & creates the log folder if necessary.
     Uses args.log_name if provided, otherwise uses a timestamp.
     """
     ts_x = args.log_name if args.log_name != '' else str(time.time())
-    detail_log_folder = os.path.join(args.base_log, ts_x)
+    if model_type is not None:
+        detail_log_folder = os.path.join(args.base_log, model_type, ts_x)
+    else:
+        detail_log_folder = os.path.join(args.base_log, ts_x)
     if not os.path.exists(detail_log_folder):
         os.makedirs(detail_log_folder)
 
@@ -126,7 +129,9 @@ if __name__ == '__main__':
     model_arch['n_words'] = tokenizer.get_token_size()
     model_arch['n_class'] = None
 
-    log_dir, model_dir, token_dir = create_log_model(args)
+    log_dir, model_dir, token_dir = create_log_model(
+        args, model_arch.get("model", None)
+    )
 
     if not torch.cuda.is_available() or args.device < 0:
         device = torch.device('cpu')
