@@ -354,7 +354,8 @@ def train_expalign_stage2(
         )
 
         token_loss = calc_trans_loss(
-            token_logits, tgt_idx[:, 1:], pad_idx, lbsm=0)
+            token_logits, tgt_idx[:, 1:], pad_idx, lbsm=0
+        )
         cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
         match_loss = _calc_stage2_match_loss(
             match_logits, token_atom_idx, token_pos, graph_atom_idx
@@ -417,16 +418,16 @@ def eval_expalign_stage2(
             cls_target = (pos_shift == -2).long()
             cls_pred = torch.argmax(cls_logits, dim=-1)
             cls_ok = torch.all(
-                torch.logical_or(torch.logical_not(
-                    cls_valid), cls_pred == cls_target),
+                torch.logical_or(
+                    torch.logical_not(cls_valid), cls_pred == cls_target
+                ),
                 dim=-1,
             ).cpu()
 
             atom_shift = token_atom_idx[:, 1:]
             eq_mask = atom_shift.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
             eq_mask = torch.logical_and(eq_mask, atom_shift.unsqueeze(-1) != 0)
-            eq_mask = torch.logical_and(
-                eq_mask, graph_atom_idx.unsqueeze(1) != 0)
+            eq_mask = torch.logical_and(eq_mask, graph_atom_idx[:, None] != 0)
 
             masked_match_logits = match_logits.masked_fill(
                 torch.logical_not(eq_mask), float('-inf')
