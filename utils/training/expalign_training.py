@@ -187,9 +187,6 @@ def _calc_stage2_cls_loss(cls_logits, token_pos):
 def _calc_stage2_match_loss(
     match_logits, token_atom_idx, token_pos, graph_atom_idx
 ):
-    token_atom_idx = token_atom_idx[:, 1:]
-    token_pos = token_pos[:, 1:]
-
     eq_mask = _build_match_eq_mask(token_atom_idx, graph_atom_idx)
     match_valid_mask = torch.logical_and(token_pos != -1, token_pos != -2)
     return _calc_match_loss_from_labels(
@@ -245,8 +242,8 @@ def train_expalign_ae(
         token_loss = calc_trans_loss(token_logits, token_lb, pad_idx, lbsm=0)
         match_loss = _calc_match_loss(
             match_logits=match_logits,
-            token_atom_idx=token_atom_idx,
-            token_pos=token_pos,
+            token_atom_idx=token_atom_idx[:, 1:],
+            token_pos=token_pos[:, 1:],
             graph_atom_idx=graph_atom_idx,
             idx_place_holder=idx_place_holder,
             graph_mask=graphs.batch_mask,
@@ -354,7 +351,7 @@ def train_expalign_stage2(
         )
         cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
         match_loss = _calc_stage2_match_loss(
-            match_logits, token_atom_idx, token_pos, graph_atom_idx
+            match_logits, token_atom_idx[:, 1:], token_pos[:, 1:], graph_atom_idx
         )
         loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
 
