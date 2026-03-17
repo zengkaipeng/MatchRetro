@@ -26,18 +26,52 @@ def _load_smiles_list(json_path: str):
     return data
 
 
-def _infer_atom_symbol(token: str):
-    mol = None
+def _try_parse_smiles(token: str):
     try:
         mol = Chem.MolFromSmiles(token)
     except Exception:
-        mol = None
-    if mol is None:
-        try:
-            mol = Chem.MolFromSmiles(token.upper())
-        except Exception:
-            mol = None
+        return None
     if mol is None or mol.GetNumAtoms() == 0:
+        return None
+    return mol
+
+
+def _pair_case_lower_runs(token: str):
+    out = []
+    i = 0
+    changed = False
+    while i < len(token):
+        if "a" <= token[i] <= "z":
+            j = i
+            while j < len(token) and "a" <= token[j] <= "z":
+                j += 1
+            run = token[i:j]
+            if len(run) >= 2:
+                changed = True
+                chars = []
+                for k, ch in enumerate(run):
+                    chars.append(ch.upper() if k % 2 == 0 else ch.lower())
+                out.append("".join(chars))
+            else:
+                out.append(run)
+            i = j
+        else:
+            out.append(token[i])
+            i += 1
+    if not changed:
+        return None
+    return "".join(out)
+
+
+def _infer_atom_symbol(token: str):
+    mol = _try_parse_smiles(token)
+    if mol is None:
+        mol = _try_parse_smiles(token.upper())
+    if mol is None:
+        pair_token = _pair_case_lower_runs(token)
+        if pair_token is not None:
+            mol = _try_parse_smiles(pair_token)
+    if mol is None:
         return None
     return mol.GetAtoms()[0].GetSymbol()
 
