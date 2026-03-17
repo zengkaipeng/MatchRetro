@@ -75,12 +75,10 @@ def _aggregate_loss_by_batch(token_losses, valid_mask):
 
 
 def _calc_match_loss_from_labels(
-    match_logits, match_labels, match_valid_mask, eq_mask, allow_empty=False
+    match_logits, match_labels, match_valid_mask, eq_mask
 ):
     flat_logits = match_logits[match_valid_mask]
     if flat_logits.shape[0] == 0:
-        if allow_empty:
-            return match_logits.sum() * 0
         raise ValueError("No valid token found in batch for match loss")
 
     flat_mask = eq_mask[match_valid_mask]
@@ -122,7 +120,6 @@ def _calc_match_loss(
         match_labels=match_labels,
         match_valid_mask=match_valid_mask,
         eq_mask=eq_mask,
-        allow_empty=False,
     )
 
 
@@ -200,7 +197,6 @@ def _calc_stage2_match_loss(
         match_labels=token_pos,
         match_valid_mask=match_valid_mask,
         eq_mask=eq_mask,
-        allow_empty=True,
     )
 
 
