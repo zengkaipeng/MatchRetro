@@ -99,6 +99,12 @@ if __name__ == "__main__":
         help="beam size for smiles decoding"
     )
     parser.add_argument(
+        "--beam_match",
+        type=int,
+        default=5,
+        help="beam size for ExpAlign match-position decoding",
+    )
+    parser.add_argument(
         "--write_every", type=int, default=1000,
         help="flush interval for saving intermediate results"
     )
@@ -177,6 +183,7 @@ if __name__ == "__main__":
                 device=device,
                 tokenizer=tokenizer,
                 beam_smiles=args.beam_smiles,
+                beam_match=args.beam_match,
                 max_len=args.max_len,
                 end_token="<END>",
                 pad_token="<PAD>",

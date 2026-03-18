@@ -567,6 +567,7 @@ class ExpAlign(torch.nn.Module):
         padding_idx,
         end_idx,
         beam=10,
+        beam_match=5,
         max_len=400,
         left_parenthesis_idx=-1,
         right_parenthesis_idx=-1,
@@ -828,7 +829,7 @@ class ExpAlign(torch.nn.Module):
                             torch.logical_not(eq_mt), float("-inf")
                         )
                         match_logp = torch.log_softmax(masked_match, dim=-1)
-                        mdup = min(masked_match.shape[-1], beam)
+                        mdup = min(masked_match.shape[-1], beam_match)
                         mtop = torch.topk(
                             match_logp, k=mdup, dim=-1, largest=True
                         )
