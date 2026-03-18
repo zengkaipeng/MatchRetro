@@ -205,7 +205,7 @@ def train_expalign_ae(
 
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
-    train_loss = []
+    total_losses, token_losses, match_losses = [], [], []
 
     if warmup:
         warmup_iters = len(loader) - 1
@@ -253,12 +253,18 @@ def train_expalign_ae(
         loss.backward()
         optimizer.step()
         optimizer.zero_grad()
-        train_loss.append(loss.item())
+        total_losses.append(loss.item())
+        token_losses.append(token_loss.item())
+        match_losses.append(match_loss.item())
 
         if warmup:
             warmup_sher.step()
 
-    return np.mean(train_loss)
+    return {
+        "loss": float(np.mean(total_losses)),
+        "token_loss": float(np.mean(token_losses)),
+        "match_loss": float(np.mean(match_losses)),
+    }
 
 
 def eval_expalign_ae(
@@ -314,7 +320,9 @@ def train_expalign_stage2(
     model = model.train()
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
-    train_loss = []
+    total_losses = []
+    token_losses, cls_losses, match_losses = [], [], []
+    weighted_cls_losses, weighted_match_losses = [], []
 
     if warmup:
         warmup_iters = len(loader) - 1
@@ -359,12 +367,24 @@ def train_expalign_stage2(
         loss.backward()
         optimizer.step()
         optimizer.zero_grad()
-        train_loss.append(loss.item())
+        total_losses.append(loss.item())
+        token_losses.append(token_loss.item())
+        cls_losses.append(cls_loss.item())
+        match_losses.append(match_loss.item())
+        weighted_cls_losses.append((cls_weight * cls_loss).item())
+        weighted_match_losses.append((match_weight * match_loss).item())
 
         if warmup:
             warmup_sher.step()
 
-    return np.mean(train_loss)
+    return {
+        "loss": float(np.mean(total_losses)),
+        "token_loss": float(np.mean(token_losses)),
+        "cls_loss": float(np.mean(cls_losses)),
+        "match_loss": float(np.mean(match_losses)),
+        "weighted_cls_loss": float(np.mean(weighted_cls_losses)),
+        "weighted_match_loss": float(np.mean(weighted_match_losses)),
+    }
 
 
 def eval_expalign_stage2(

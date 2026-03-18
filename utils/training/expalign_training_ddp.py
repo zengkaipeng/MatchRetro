@@ -21,7 +21,9 @@ def train_expalign_ae_ddp(
     model = model.train()
 
     losses = MetricCollector("loss", type_fmt=":.3f")
-    manager = MetricManager([losses])
+    token_losses = MetricCollector("token_loss", type_fmt=":.3f")
+    match_losses = MetricCollector("match_loss", type_fmt=":.3f")
+    manager = MetricManager([losses, token_losses, match_losses])
     pad_idx = tokenizer.token2idx[pad_token]
     unk_idx = tokenizer.token2idx[unk]
 
@@ -79,6 +81,8 @@ def train_expalign_ae_ddp(
         optimizer.step()
         optimizer.zero_grad()
         losses.update(loss.item())
+        token_losses.update(token_loss.item())
+        match_losses.update(match_loss.item())
 
         if warmup:
             warmup_sher.step()
@@ -152,7 +156,21 @@ def train_expalign_stage2_ddp(
 ):
     model = model.train()
     losses = MetricCollector("loss", type_fmt=":.3f")
-    manager = MetricManager([losses])
+    token_losses = MetricCollector("token_loss", type_fmt=":.3f")
+    cls_losses = MetricCollector("cls_loss", type_fmt=":.3f")
+    match_losses = MetricCollector("match_loss", type_fmt=":.3f")
+    weighted_cls_losses = MetricCollector("weighted_cls_loss", type_fmt=":.3f")
+    weighted_match_losses = MetricCollector(
+        "weighted_match_loss", type_fmt=":.3f"
+    )
+    manager = MetricManager([
+        losses,
+        token_losses,
+        cls_losses,
+        match_losses,
+        weighted_cls_losses,
+        weighted_match_losses,
+    ])
     pad_idx = tokenizer.token2idx[pad_token]
     unk_idx = tokenizer.token2idx[unk]
 
@@ -207,6 +225,11 @@ def train_expalign_stage2_ddp(
         optimizer.step()
         optimizer.zero_grad()
         losses.update(loss.item())
+        token_losses.update(token_loss.item())
+        cls_losses.update(cls_loss.item())
+        match_losses.update(match_loss.item())
+        weighted_cls_losses.update((cls_weight * cls_loss).item())
+        weighted_match_losses.update((match_weight * match_loss).item())
 
         if warmup:
             warmup_sher.step()
