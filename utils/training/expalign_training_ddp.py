@@ -55,11 +55,13 @@ def train_expalign_ae_ddp(
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
         )
+        match_valid_mask = token_pos[:, 1:] != -1
 
-        token_logits, _, match_logits = model(
+        token_logits, _, match_logits, match_batch_idx = model(
             G=graphs,
             tgt=tgt_idx,
             token_pos=token_pos,
+            match_valid_mask=match_valid_mask,
             tgt_mask=tgt_attn_mask,
             tgt_key_padding_mask=tgt_padding_mask,
         )
@@ -74,6 +76,7 @@ def train_expalign_ae_ddp(
             graph_atom_idx=graph_atom_idx,
             idx_place_holder=idx_place_holder,
             graph_mask=graphs.batch_mask,
+            match_batch_idx=match_batch_idx,
         )
         loss = token_loss + match_loss
 
@@ -130,12 +133,16 @@ def eval_expalign_ae_ddp(
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
         )
+        match_valid_mask = torch.zeros_like(
+            token_pos[:, 1:], dtype=torch.bool
+        )
 
         with torch.no_grad():
-            token_logits, _, _ = model(
+            token_logits, _, _, _ = model(
                 G=graphs,
                 tgt=tgt_idx,
                 token_pos=token_pos,
+                match_valid_mask=match_valid_mask,
                 tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
@@ -202,11 +209,15 @@ def train_expalign_stage2_ddp(
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
         )
+        match_valid_mask = torch.logical_and(
+            token_pos[:, 1:] != -1, token_pos[:, 1:] != -2
+        )
 
-        token_logits, cls_logits, match_logits = model(
+        token_logits, cls_logits, match_logits, match_batch_idx = model(
             G=graphs,
             tgt=tgt_idx,
             token_pos=token_pos,
+            match_valid_mask=match_valid_mask,
             tgt_mask=tgt_attn_mask,
             tgt_key_padding_mask=tgt_padding_mask,
         )
@@ -217,7 +228,8 @@ def train_expalign_stage2_ddp(
         cls_loss = _calc_stage2_cls_loss(cls_logits, token_pos)
         match_loss = _calc_stage2_match_loss(
             match_logits, token_atom_idx[:, 1:],
-            token_pos[:, 1:], graph_atom_idx
+            token_pos[:, 1:], graph_atom_idx,
+            match_batch_idx=match_batch_idx,
         )
         loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
 
@@ -279,12 +291,16 @@ def eval_expalign_stage2_ddp(
         assert torch.all(tgt_idx != unk_idx).item(), (
             "Unknown tokens found, require matched tokenizer"
         )
+        match_valid_mask = torch.logical_and(
+            token_pos[:, 1:] != -1, token_pos[:, 1:] != -2
+        )
 
         with torch.no_grad():
-            token_logits, cls_logits, match_logits = model(
+            token_logits, cls_logits, match_logits, _ = model(
                 G=graphs,
                 tgt=tgt_idx,
                 token_pos=token_pos,
+                match_valid_mask=match_valid_mask,
                 tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
@@ -306,11 +322,15 @@ def eval_expalign_stage2_ddp(
             eq_mask = atom_shift.unsqueeze(-1) == graph_atom_idx.unsqueeze(1)
             eq_mask = torch.logical_and(eq_mask, atom_shift.unsqueeze(-1) != 0)
             eq_mask = torch.logical_and(eq_mask, graph_atom_idx[:, None] != 0)
-            masked_match_logits = match_logits.masked_fill(
-                torch.logical_not(eq_mask), float('-inf')
-            )
-            match_pred = torch.argmax(masked_match_logits, dim=-1)
             match_valid = torch.logical_and(pos_shift != -1, pos_shift != -2)
+            match_pred = torch.zeros_like(pos_shift)
+            if torch.any(match_valid):
+                flat_eq = eq_mask[match_valid]
+                masked_match_logits = match_logits.masked_fill(
+                    torch.logical_not(flat_eq), float('-inf')
+                )
+                flat_match_pred = torch.argmax(masked_match_logits, dim=-1)
+                match_pred[match_valid] = flat_match_pred
             match_ok = torch.all(
                 torch.logical_or(
                     torch.logical_not(match_valid), match_pred == pos_shift

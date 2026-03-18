@@ -131,6 +131,7 @@ class ExpAlign(torch.nn.Module):
         G,
         tgt,
         token_pos,
+        match_valid_mask=None,
         tgt_mask=None,
         tgt_key_padding_mask=None,
     ):
@@ -178,16 +179,50 @@ class ExpAlign(torch.nn.Module):
         right_seq = decoded[:, seq_len - 1:]
 
         token_logits = self.out_layer(left_seq)
-        cls_logits = self.cls_layer(right_seq)
 
+        bs = right_seq.shape[0]
         num_memory = memory.shape[1]
         num_right_seq = right_seq.shape[1]
-        right_exp = right_seq.unsqueeze(2).expand(-1, -1, num_memory, -1)
-        memory_exp = memory.unsqueeze(1).expand(-1, num_right_seq, -1, -1)
-        pair_feat = torch.cat([right_exp, memory_exp], dim=-1)
-        match_logits = self.matcher(pair_feat).squeeze(-1)
+        cls_logits = self.cls_layer(right_seq)
 
-        return token_logits, cls_logits, match_logits
+        batch_idx = torch.arange(bs, device=right_seq.device)
+        batch_idx = batch_idx.unsqueeze(1).expand(bs, num_right_seq)
+
+        if match_valid_mask is None:
+            match_valid_mask = torch.ones(
+                (bs, num_right_seq), dtype=torch.bool, device=right_seq.device
+            )
+        else:
+            if match_valid_mask.shape != (bs, num_right_seq):
+                raise ValueError(
+                    "match_valid_mask shape must be [bs, tgt_len-1], got "
+                    f"{tuple(match_valid_mask.shape)} expected "
+                    f"({bs}, {num_right_seq})"
+                )
+            if match_valid_mask.dtype != torch.bool:
+                raise TypeError("match_valid_mask must be torch.bool")
+            match_valid_mask = match_valid_mask.to(right_seq.device)
+
+        if torch.any(match_valid_mask):
+            match_batch_idx = batch_idx[match_valid_mask]
+
+            right_valid = right_seq[match_valid_mask]
+            memory_valid = memory[match_batch_idx]
+            right_exp = right_valid.unsqueeze(1).expand(-1, num_memory, -1)
+            pair_feat = torch.cat([right_exp, memory_valid], dim=-1)
+            match_logits = self.matcher(pair_feat).squeeze(-1)
+        else:
+            match_logits = right_seq.new_empty((0, num_memory))
+            match_batch_idx = torch.empty(
+                0, dtype=torch.long, device=right_seq.device
+            )
+
+        return (
+            token_logits,
+            cls_logits,
+            match_logits,
+            match_batch_idx,
+        )
 
     def decode_token_a_step(
         self,
