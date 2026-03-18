@@ -795,7 +795,7 @@ class ExpAlign(torch.nn.Module):
 
                     cls_neg2 = cls_idx == 1
                     if torch.any(cls_neg2).item():
-                        pos_cls[cls_neg2, -1] = -2
+                        pos_cls[..., -1][cls_neg2] = -2
                         seq_cand.append(res_cls[cls_neg2])
                         pos_cand.append(pos_cls[cls_neg2])
                         bel_cand.append(bel_cls[cls_neg2])
