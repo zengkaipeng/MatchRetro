@@ -29,12 +29,13 @@ def smiles2graph(smiles_string, with_amap=False):
 
     # atoms
     atom_features_list, atom_idx_list = [], []
-    atom_symbols = []
+    atom_symbols, atom_isotopes = [], []
     local_pe_mapper = {}
     for atom in mol.GetAtoms():
         atom_features_list.append(atom_to_feature_vector(atom))
         atom_idx_list.append(atom.GetAtomicNum())
         atom_symbols.append(atom.GetSymbol())
+        atom_isotopes.append(atom.GetIsotope())
         n_nei = len(atom.GetNeighbors())
         if atom.GetChiralTag() in [
             ChiralType.CHI_TETRAHEDRAL_CCW,
@@ -91,6 +92,7 @@ def smiles2graph(smiles_string, with_amap=False):
     graph['node_feat'] = x
     graph['num_nodes'] = len(x)
     graph['atom_idx'] = np.array(atom_idx_list, dtype=np.int64)
+    graph['atom_isotopes'] = np.array(atom_isotopes, dtype=np.int64)
     graph['local_pe'] = local_pe
     graph['atom_symbols'] = atom_symbols
 

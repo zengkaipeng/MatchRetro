@@ -63,7 +63,7 @@ def _pair_case_lower_runs(token: str):
     return "".join(out)
 
 
-def _infer_atom_symbol(token: str):
+def _infer_atom_info(token: str):
     mol = _try_parse_smiles(token)
     if mol is None:
         mol = _try_parse_smiles(token.upper())
@@ -73,7 +73,8 @@ def _infer_atom_symbol(token: str):
             mol = _try_parse_smiles(pair_token)
     if mol is None:
         return None
-    return mol.GetAtoms()[0].GetSymbol()
+    atom = mol.GetAtoms()[0]
+    return [atom.GetSymbol(), int(atom.GetIsotope())]
 
 
 def main():
@@ -111,7 +112,7 @@ def main():
 
     token_set.add(".")
     tokens = sorted(list(token_set))
-    token_to_symbols = {tok: _infer_atom_symbol(tok) for tok in tokens}
+    token_to_symbols = {tok: _infer_atom_info(tok) for tok in tokens}
 
     output_dir = os.path.dirname(output_path)
     if output_dir != "":

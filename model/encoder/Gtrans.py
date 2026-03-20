@@ -41,7 +41,9 @@ class GTS(torch.nn.Module):
                 self.edge_update.append(this_l)
 
     def forward(self, G):
-        node_feats = self.atom_encoder(G.x, G.get('node_rxn', None))
+        node_feats = self.atom_encoder(
+            G.x, G.get('node_rxn', None), G.get('isotopes', None)
+        )
         edge_feats = self.bond_encoder(G.edge_attr, G.get('edge_rxn', None))
 
         if self.with_local_pe:

@@ -33,14 +33,29 @@ class SparseAtomEncoder(torch.nn.Module):
     def __init__(self, dim, n_class=None):
         super(SparseAtomEncoder, self).__init__()
         self.atom_encoder = AtomEncoder(dim)
+        self.isotope_emb = torch.nn.Embedding(1000, dim)
         self.n_class = n_class
         if n_class is not None:
             self.rxn_class_emb = torch.nn.Embedding(n_class, dim)
             self.lin = torch.nn.Linear(dim + dim, dim)
         self.dim = dim
 
-    def forward(self, node_feat, rxn_class=None):
+    def forward(self, node_feat, rxn_class=None, isotopes=None):
         result = self.atom_encoder(node_feat)
+        if isotopes is None:
+            isotopes = torch.zeros(
+                result.shape[0], dtype=torch.long, device=result.device
+            )
+        elif isotopes.shape[0] != result.shape[0]:
+            raise ValueError(
+                "isotopes length must match number of nodes, got "
+                f"{isotopes.shape[0]} vs {result.shape[0]}"
+            )
+        if isotopes.dtype != torch.long:
+            isotopes = isotopes.long()
+        if torch.any((isotopes < 0) | (isotopes >= 1000)).item():
+            raise ValueError("isotopes should be in range [0, 999]")
+        result = result + self.isotope_emb(isotopes)
         if self.n_class is not None:
             if rxn_class is None:
                 raise ValueError('missing reaction class information')

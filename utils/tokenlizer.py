@@ -11,13 +11,50 @@ SMI_REGEX_PATTERN = r"""(\[[^\]]+]|Br?|Cl?|N|O|S|P|F|I|b|c|n|o|s|p|\(|\)|\.|=|#|
 SMI_REGEX_PATTERN_EXT = r"""(\[[^\]]+]|Br?|Cl?|N|O|S|P|F|I|b|c|n|o|s|p|\(|\)|\.|=|#|<-?|->?|-|\+|\\|\/|:|~|@|\?|>>?|\*|\$|\%[0-9]{2}|[0-9])"""
 
 
+def _normalize_atom_entry(atom_info):
+    if atom_info is None:
+        return None
+    if isinstance(atom_info, tuple):
+        if len(atom_info) != 2:
+            raise ValueError("atom info tuple must be (symbol, isotope)")
+        sym, iso = atom_info
+    elif isinstance(atom_info, list):
+        if len(atom_info) != 2:
+            raise ValueError("atom info list must be [symbol, isotope]")
+        sym, iso = atom_info
+    else:
+        # backward compatibility: old format only had atom symbol
+        if isinstance(atom_info, str):
+            return (atom_info, 0)
+        raise TypeError(
+            "atom info should be None or (symbol, isotope), "
+            f"got {type(atom_info).__name__}"
+        )
+
+    if sym is None:
+        return None
+    if not isinstance(sym, str):
+        raise TypeError("atom symbol should be str")
+    if iso is None:
+        iso = 0
+    if not isinstance(iso, int):
+        iso = int(iso)
+    return (sym, iso)
+
+
+def _normalize_token_to_atom(token_to_atom):
+    if token_to_atom is None:
+        return None
+    return {k: _normalize_atom_entry(v) for k, v in token_to_atom.items()}
+
+
 class Tokenizer:
     def __init__(self, tokens, sp_token=DEFAULT_SP, token_to_atom=None):
         super(Tokenizer, self).__init__()
         tokens = sorted(list(set(tokens)))
         self.token2idx = {v: idx for idx, v in enumerate(tokens)}
         self.sp_tokens = sorted(list(set(sp_token))) if sp_token is not None else None
-        self.token_to_atom = token_to_atom
+        self.token_to_atom = _normalize_token_to_atom(token_to_atom)
         if self.token_to_atom is None:
             self.atom_sym_to_idx = {None: 0}
         else:
@@ -83,7 +120,10 @@ class Tokenizer:
         return [self.decode1d(x) for x in seq]
 
     def encode_atom_1d(self, atom_seq):
-        return [self.atom_sym_to_idx.get(x, 0) for x in atom_seq]
+        return [
+            self.atom_sym_to_idx.get(_normalize_atom_entry(x), 0)
+            for x in atom_seq
+        ]
 
     def encode_atom_2d(self, batch, max_len=None):
         if max_len is None:

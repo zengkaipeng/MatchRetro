@@ -31,6 +31,7 @@ def floyd_core(dist, achieve, num_nodes):
 def col_fn_2dgraph(data_batch):
     batch_size, max_node = len(data_batch), 0
     edge_idxes, edge_feats, node_feats = [], [], []
+    isotopes = []
     batch, ptr, node_per_graph, locpe = [], [0], [], []
     node_rxn, edge_rxn, lstnode = [], [], 0
     access_mask, sps, oegs = [], [], []
@@ -42,6 +43,7 @@ def col_fn_2dgraph(data_batch):
         edge_idxes.append(graph['edge_index'] + lstnode)
         edge_feats.append(graph['edge_feat'])
         node_feats.append(graph['node_feat'])
+        isotopes.append(graph['atom_isotopes'])
         oegs.append(graph['edge_index'])
 
         lstnode += num_nodes
@@ -64,6 +66,7 @@ def col_fn_2dgraph(data_batch):
         'edge_attr': np.concatenate(edge_feats, axis=0),
         'batch': np.concatenate(batch, axis=0),
         'x': np.concatenate(node_feats, axis=0),
+        'isotopes': np.concatenate(isotopes, axis=0),
         'ptr': np.array(ptr, dtype=np.int64),
         'org_edge_index': np.concatenate(oegs, axis=-1)
     }
@@ -184,7 +187,10 @@ def col_fn_pretrain(data_batch):
 def col_fn_pretrain_expalign(data_batch):
     graph_data = [x[:4] for x in data_batch]
     reats = [x[4] for x in data_batch]
-    atom_syms = [x[0]['atom_symbols'] for x in data_batch]
+    atom_syms = [
+        list(zip(x[0]['atom_symbols'], x[0]['atom_isotopes']))
+        for x in data_batch
+    ]
     return col_fn_2dgraph(graph_data), reats, atom_syms
 
 
@@ -257,7 +263,10 @@ class RetroDataset2DExpAlign(RetroDataset2D):
 def col_fn_retro_expalign(data_batch):
     graph_data = [x[:4] for x in data_batch]
     reats = [x[4] for x in data_batch]
-    atom_syms = [x[0]['atom_symbols'] for x in data_batch]
+    atom_syms = [
+        list(zip(x[0]['atom_symbols'], x[0]['atom_isotopes']))
+        for x in data_batch
+    ]
     reac_am_infos = [x[5] for x in data_batch]
 
     batch_size = len(reac_am_infos)
@@ -327,5 +336,8 @@ def col_fn_Inference_expalign(data_batch):
 
     st = ['<CLS>' if x is None else f'<RXN>_{x}' for x in rcls]
     reats = [x[2] for x in data_batch]
-    atom_syms = [x['atom_symbols'] for x in gdata]
+    atom_syms = [
+        list(zip(x['atom_symbols'], x['atom_isotopes']))
+        for x in gdata
+    ]
     return col_fn_2dgraph(graph_data), st, atom_syms, reats

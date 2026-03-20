@@ -42,7 +42,9 @@ class GATBase(torch.nn.Module):
         self.bond_encoder = SparseBondEncoder(embedding_dim, n_class)
 
     def forward(self, G) -> torch.Tensor:
-        node_feats = self.atom_encoder(G.x, G.get('node_rxn', None))
+        node_feats = self.atom_encoder(
+            G.x, G.get('node_rxn', None), G.get('isotopes', None)
+        )
         edge_feats = self.bond_encoder(G.edge_attr, G.get('edge_rxn', None))
 
         if self.with_local_pe:
