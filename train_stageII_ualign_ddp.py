@@ -197,7 +197,10 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
                 best_cov, best_ep = valid_acc, ep
                 torch.save(model.module.state_dict(), model_dir)
 
-        if args.early_stop >= 5 and ep > max(15, args.early_stop):
+        if (
+            args.early_stop >= 5
+            and ep + 1 >= max(args.kill_protect, args.early_stop)
+        ):
             val_his = log_info["valid_metric"][-args.early_stop:]
             val_his = [x["trans_acc"] for x in val_his]
             if check_early_stop(val_his):
@@ -265,6 +268,12 @@ if __name__ == "__main__":
         help="gamma for ExponentialLR scheduler"
     )
     parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
+    parser.add_argument(
+        "--kill_protect",
+        type=int,
+        default=0,
+        help="minimum epoch index to enable early-stop checking",
+    )
     parser.add_argument("--num_workers", type=int, default=0, help="dataloader workers")
     parser.add_argument("--num_gpus", type=int, default=1, help="number of DDP processes")
     parser.add_argument("--port", type=int, default=12345, help="DDP init tcp port")
@@ -273,6 +282,7 @@ if __name__ == "__main__":
         help="custom log folder name (defaults to timestamp)"
     )
     args = parser.parse_args()
+    args.kill_protect = max(args.kill_protect, args.warmup)
     print(args)
 
     with open(args.model_arch_path) as fin:

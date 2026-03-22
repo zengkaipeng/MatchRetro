@@ -95,12 +95,19 @@ if __name__ == "__main__":
         help="gamma for ExponentialLR scheduler"
     )
     parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
+    parser.add_argument(
+        "--kill_protect",
+        type=int,
+        default=0,
+        help="minimum epoch index to enable early-stop checking",
+    )
     parser.add_argument("--num_worker", type=int, default=0, help="dataloader workers")
     parser.add_argument(
         "--log_name", type=str, default="",
         help="custom log folder name (defaults to timestamp)"
     )
     args = parser.parse_args()
+    args.kill_protect = max(args.kill_protect, args.warmup)
     print(args)
 
     with open(args.model_arch_path) as fin:
@@ -249,7 +256,10 @@ if __name__ == "__main__":
             best_cov, best_ep = valid_acc, ep
             torch.save(model.state_dict(), model_dir)
 
-        if args.early_stop >= 5 and ep > max(15, args.early_stop):
+        if (
+            args.early_stop >= 5
+            and ep + 1 >= max(args.kill_protect, args.early_stop)
+        ):
             if check_early_stop(log_info["valid_metric"][-args.early_stop:]):
                 break
 

@@ -102,6 +102,10 @@ if __name__ == '__main__':
         help='the epochs of warmup epochs'
     )
     parser.add_argument(
+        '--kill_protect', type=int, default=0,
+        help='minimum epoch index to enable early-stop checking'
+    )
+    parser.add_argument(
         '--num_worker', type=int, default=0,
         help='the number of worker for dataloader'
     )
@@ -111,6 +115,7 @@ if __name__ == '__main__':
     )
 
     args = parser.parse_args()
+    args.kill_protect = max(args.kill_protect, args.warmup)
     print(args)
     with open(args.model_arch_path) as Fin:
         model_arch = json.load(Fin)
@@ -211,7 +216,10 @@ if __name__ == '__main__':
             best_cov, best_ep = test_acc, ep
             torch.save(model.state_dict(), model_dir)
 
-        if args.early_stop >= 5 and ep > max(15, args.early_stop):
+        if (
+            args.early_stop >= 5
+            and ep + 1 >= max(args.kill_protect, args.early_stop)
+        ):
             if check_early_stop(log_info['test_metric'][-args.early_stop:]):
                 break
 
