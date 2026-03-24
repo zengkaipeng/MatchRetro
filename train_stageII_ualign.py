@@ -11,7 +11,9 @@ from torch.utils.data import DataLoader
 
 from model.ualign import UAlign
 from utils.Dataset import RetroDataset2D, col_fn_retro
-from utils.data_utils import check_early_stop, fix_seed, load_tokenizer_from_json
+from utils.data_utils import (
+    should_early_stop_by_best_epoch, fix_seed, load_tokenizer_from_json
+)
 from utils.tokenlizer import DEFAULT_SP
 from utils.training import eval_g2s, train_g2s
 
@@ -189,6 +191,8 @@ if __name__ == "__main__":
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
     best_cov, best_ep = None, None
+    metric_best_val = {"seq_acc": -1.0, "token_acc": -1.0}
+    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
 
     log_dir, model_dir, token_dir = create_log_model(
         args, model_arch.get("model", None)
@@ -220,7 +224,7 @@ if __name__ == "__main__":
         )
         log_info["train_loss"].append(loss)
 
-        valid_acc = eval_g2s(
+        valid_metric = eval_g2s(
             loader=val_loader,
             model=model,
             tokenizer=tokenizer,
@@ -229,7 +233,7 @@ if __name__ == "__main__":
             device=device,
             unk="<UNK>",
         )
-        test_acc = eval_g2s(
+        test_metric = eval_g2s(
             loader=test_loader,
             model=model,
             tokenizer=tokenizer,
@@ -238,8 +242,8 @@ if __name__ == "__main__":
             device=device,
             unk="<UNK>",
         )
-        log_info["valid_metric"].append(valid_acc)
-        log_info["test_metric"].append(test_acc)
+        log_info["valid_metric"].append(valid_metric)
+        log_info["test_metric"].append(test_metric)
 
         print("[TRAIN]", log_info["train_loss"][-1])
         print("[VALID]", log_info["valid_metric"][-1])
@@ -252,15 +256,23 @@ if __name__ == "__main__":
         with open(log_dir, "w") as fout:
             json.dump(log_info, fout, indent=4)
 
-        if best_cov is None or valid_acc > best_cov:
-            best_cov, best_ep = valid_acc, ep
+        valid_seq = valid_metric["seq_acc"]
+        if best_cov is None or valid_seq > best_cov:
+            best_cov, best_ep = valid_seq, ep
             torch.save(model.state_dict(), model_dir)
+
+        for k, v in valid_metric.items():
+            if v > metric_best_val[k]:
+                metric_best_val[k] = v
+                metric_best_ep[k] = ep
 
         if (
             args.early_stop >= 5
             and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            if check_early_stop(log_info["valid_metric"][-args.early_stop:]):
+            if should_early_stop_by_best_epoch(
+                metric_best_ep, ep, args.early_stop
+            ):
                 break
 
     print("[BEST EP]", best_ep)

@@ -3,7 +3,8 @@ import numpy as np
 import torch
 
 from .common import (
-    calc_trans_loss, eval_seq_acc, correct_trans_output, warmup_lr_scheduler
+    calc_trans_loss, eval_seq_acc, eval_token_acc,
+    correct_trans_output, warmup_lr_scheduler
 )
 from ..tensor_utils import generate_tgt_mask
 
@@ -48,7 +49,7 @@ def eval_g2s(
     loader, model,  device, tokenizer, verbose=True,
     pad='<PAD>', unk='<UNK>', end='<END>'
 ):
-    model, trans_accs = model.eval(), []
+    model, trans_accs, token_accs = model.eval(), [], []
     end_idx = tokenizer.token2idx[end]
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
@@ -72,7 +73,15 @@ def eval_g2s(
             trans_pred = torch.argmax(trans_logs, dim=-1)
             trans_pred = correct_trans_output(trans_pred, end_idx, pad_idx)
         trans_acc = eval_seq_acc(trans_pred, trans_dec_op, True)
+        token_acc = eval_token_acc(
+            trans_pred, trans_dec_op, pad_idx, return_tensor=True
+        )
         trans_accs.append(trans_acc)
+        token_accs.append(token_acc)
 
     trans_accs = torch.cat(trans_accs, dim=0).float()
-    return trans_accs.mean().item()
+    token_accs = torch.cat(token_accs, dim=0).float()
+    return {
+        "seq_acc": trans_accs.mean().item(),
+        "token_acc": token_accs.mean().item(),
+    }

@@ -11,7 +11,9 @@ from torch.utils.data import DataLoader
 
 from model.expalign import ExpAlign
 from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
-from utils.data_utils import fix_seed, load_tokenizer_from_json
+from utils.data_utils import (
+    should_early_stop_by_best_epoch, fix_seed, load_tokenizer_from_json
+)
 from utils.tokenlizer import DEFAULT_SP
 from utils.training import eval_expalign_stage2, train_expalign_stage2
 
@@ -36,10 +38,6 @@ def _read_split(data_path, split):
 
 def _read_rxn_class(df):
     return df["class"].astype(int).tolist()
-
-
-def _should_early_stop(best_metric_ep, current_ep, history_len):
-    return all(current_ep - x >= history_len for x in best_metric_ep.values())
 
 
 if __name__ == "__main__":
@@ -284,9 +282,11 @@ if __name__ == "__main__":
 
         if (
             args.early_stop >= 5
-            and ep >= args.kill_protect
+            and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            if _should_early_stop(metric_best_ep, ep, args.early_stop):
+            if should_early_stop_by_best_epoch(
+                metric_best_ep, ep, args.early_stop
+            ):
                 break
 
     print("[BEST EP]", best_ep)

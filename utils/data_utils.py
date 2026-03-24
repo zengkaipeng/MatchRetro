@@ -9,11 +9,8 @@ from .chemistry_parse import clear_map_number
 from .tokenlizer import DEFAULT_SP, Tokenizer
 
 
-def check_early_stop(*args):
-    answer = True
-    for x in args:
-        answer &= all(t <= x[0] for t in x[1:])
-    return answer
+def should_early_stop_by_best_epoch(best_metric_ep, current_ep, history_len):
+    return all(current_ep - x >= history_len for x in best_metric_ep.values())
 
 
 def fix_seed(seed):

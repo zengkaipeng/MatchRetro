@@ -49,6 +49,15 @@ def eval_seq_acc(trans_pred, trans_lb, return_tensor=False):
     return line_acc if return_tensor else (line_acc.sum().item(), batch_size)
 
 
+def eval_token_acc(trans_pred, trans_lb, pad_idx, return_tensor=False):
+    valid_mask = trans_lb != pad_idx
+    correct_mask = torch.logical_and(trans_pred == trans_lb, valid_mask)
+    if return_tensor:
+        denom = valid_mask.sum(dim=-1).clamp_min(1)
+        return (correct_mask.sum(dim=-1).float() / denom.float()).cpu()
+    return correct_mask.sum().item(), valid_mask.sum().item()
+
+
 class Summary(Enum):
     NONE, SUM, AVERAGE, COUNT = 0, 1, 2, 3
 

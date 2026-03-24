@@ -4,7 +4,7 @@ import torch
 
 from ..tensor_utils import generate_tgt_mask
 from .common import (
-    warmup_lr_scheduler, calc_trans_loss, eval_seq_acc,
+    warmup_lr_scheduler, calc_trans_loss, eval_seq_acc, eval_token_acc,
     correct_trans_output, MetricCollector, MetricManager
 )
 
@@ -68,7 +68,8 @@ def eval_g2s_ddp(
     model = model.eval()
 
     trans_accs = MetricCollector('trans_acc', type_fmt=':.3f')
-    manager = MetricManager([trans_accs])
+    token_accs = MetricCollector('token_acc', type_fmt=':.3f')
+    manager = MetricManager([trans_accs, token_accs])
 
     end_idx = tokenizer.token2idx[end_token]
     pad_idx = tokenizer.token2idx[pad_token]
@@ -100,7 +101,9 @@ def eval_g2s_ddp(
             trans_pred = torch.argmax(trans_logits, dim=-1)
             trans_pred = correct_trans_output(trans_pred, end_idx, pad_idx)
         A, B = eval_seq_acc(trans_pred, trans_dec_op, False)
+        C, D = eval_token_acc(trans_pred, trans_dec_op, pad_idx, False)
         trans_accs.update(val=A, num=B)
+        token_accs.update(val=C, num=D)
         if verbose:
             iterx.set_postfix_str(manager.summary_all())
 

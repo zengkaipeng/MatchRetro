@@ -11,7 +11,8 @@ from torch.optim.lr_scheduler import ExponentialLR
 from model.ualign import UAlign
 from utils.training import train_g2s, eval_g2s
 from utils.data_utils import (
-    fix_seed, check_early_stop, load_moles, load_tokenizer_from_json
+    fix_seed, should_early_stop_by_best_epoch,
+    load_moles, load_tokenizer_from_json
 )
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
 
@@ -170,7 +171,9 @@ if __name__ == '__main__':
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
-    best_cov, best_ep = None, None
+    best_metric, best_ep = None, None
+    metric_best_val = {"seq_acc": -1.0, "token_acc": -1.0}
+    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
 
     log_info = {
         'args': args.__dict__,
@@ -195,12 +198,12 @@ if __name__ == '__main__':
         )
         log_info['train_loss'].append(loss)
 
-        test_acc = eval_g2s(
+        test_metric = eval_g2s(
             loader=test_loader, model=model, tokenizer=tokenizer,
             pad='<PAD>', end='<END>', device=device, unk="<UNK>"
         )
 
-        log_info['test_metric'].append(test_acc)
+        log_info['test_metric'].append(test_metric)
 
         print('[TRAIN]', log_info['train_loss'][-1])
         print('[TEST]', log_info['test_metric'][-1])
@@ -212,15 +215,25 @@ if __name__ == '__main__':
         with open(log_dir, 'w') as Fout:
             json.dump(log_info, Fout, indent=4)
 
-        if best_cov is None or test_acc > best_cov:
-            best_cov, best_ep = test_acc, ep
+        seq_acc = test_metric["seq_acc"]
+        tok_acc = test_metric["token_acc"]
+        this_metric = (seq_acc, tok_acc)
+        if best_metric is None or this_metric > best_metric:
+            best_metric, best_ep = this_metric, ep
             torch.save(model.state_dict(), model_dir)
+
+        for k, v in test_metric.items():
+            if v > metric_best_val[k]:
+                metric_best_val[k] = v
+                metric_best_ep[k] = ep
 
         if (
             args.early_stop >= 5
             and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            if check_early_stop(log_info['test_metric'][-args.early_stop:]):
+            if should_early_stop_by_best_epoch(
+                metric_best_ep, ep, args.early_stop
+            ):
                 break
 
     print('[BEST RECON EP]', best_ep)

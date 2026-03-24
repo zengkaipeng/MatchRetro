@@ -14,7 +14,9 @@ from torch.utils.data.distributed import DistributedSampler
 
 from model.ualign import UAlign
 from utils.Dataset import RetroDataset2D, col_fn_retro
-from utils.data_utils import check_early_stop, fix_seed, load_tokenizer_from_json
+from utils.data_utils import (
+    should_early_stop_by_best_epoch, fix_seed, load_tokenizer_from_json
+)
 from utils.tokenlizer import DEFAULT_SP
 from utils.training import eval_g2s_ddp, train_g2s_ddp
 
@@ -121,6 +123,8 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
     best_cov, best_ep = None, None
+    metric_best_val = {"trans_acc": -1.0, "token_acc": -1.0}
+    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
 
     log_info = {
         "args": args.__dict__,
@@ -197,13 +201,18 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
                 best_cov, best_ep = valid_acc, ep
                 torch.save(model.module.state_dict(), model_dir)
 
+        for k, v in log_info["valid_metric"][-1].items():
+            if v > metric_best_val[k]:
+                metric_best_val[k] = v
+                metric_best_ep[k] = ep
+
         if (
             args.early_stop >= 5
             and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            val_his = log_info["valid_metric"][-args.early_stop:]
-            val_his = [x["trans_acc"] for x in val_his]
-            if check_early_stop(val_his):
+            if should_early_stop_by_best_epoch(
+                metric_best_ep, ep, args.early_stop
+            ):
                 break
 
     if not verbose:

@@ -3,7 +3,7 @@ from tqdm import tqdm
 
 from .common import (
     MetricCollector, MetricManager, calc_trans_loss, correct_trans_output,
-    eval_seq_acc, warmup_lr_scheduler
+    eval_seq_acc, eval_token_acc, warmup_lr_scheduler
 )
 from .expalign_training import (
     _build_expalign_ae_inputs,
@@ -103,7 +103,8 @@ def eval_expalign_ae_ddp(
     model = model.eval()
 
     trans_accs = MetricCollector("trans_acc", type_fmt=":.3f")
-    manager = MetricManager([trans_accs])
+    token_accs = MetricCollector("token_acc", type_fmt=":.3f")
+    manager = MetricManager([trans_accs, token_accs])
 
     end_idx = tokenizer.token2idx[end_token]
     pad_idx = tokenizer.token2idx[pad_token]
@@ -150,7 +151,11 @@ def eval_expalign_ae_ddp(
             token_pred = correct_trans_output(token_pred, end_idx, pad_idx)
 
         acc_num, acc_den = eval_seq_acc(token_pred, tgt_idx[:, 1:], False)
+        tok_num, tok_den = eval_token_acc(
+            token_pred, tgt_idx[:, 1:], pad_idx, False
+        )
         trans_accs.update(val=acc_num, num=acc_den)
+        token_accs.update(val=tok_num, num=tok_den)
         if verbose:
             iterx.set_postfix_str(manager.summary_all())
 

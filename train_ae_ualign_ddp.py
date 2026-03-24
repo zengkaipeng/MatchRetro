@@ -14,7 +14,8 @@ from torch.utils.data.distributed import DistributedSampler
 from model.ualign import UAlign
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
 from utils.data_utils import (
-    check_early_stop, fix_seed, load_moles, load_tokenizer_from_json
+    should_early_stop_by_best_epoch, fix_seed,
+    load_moles, load_tokenizer_from_json
 )
 from utils.training import train_g2s_ddp, eval_g2s_ddp
 
@@ -86,7 +87,9 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
-    best_cov, best_ep = None, None
+    best_metric, best_ep = None, None
+    metric_best_val = {"trans_acc": -1.0, "token_acc": -1.0}
+    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
 
     log_info = {
         "args": args.__dict__,
@@ -137,12 +140,19 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
             print("[TRAIN]", log_info["train_loss"][-1])
             print("[TEST]", log_info["test_metric"][-1])
             test_tacc = log_info["test_metric"][-1]["trans_acc"]
+            test_tok = log_info["test_metric"][-1]["token_acc"]
 
             with open(log_dir, "w") as fout:
                 json.dump(log_info, fout, indent=4)
-            if best_cov is None or test_tacc > best_cov:
-                best_cov, best_ep = test_tacc, ep
+            this_metric = (test_tacc, test_tok)
+            if best_metric is None or this_metric > best_metric:
+                best_metric, best_ep = this_metric, ep
                 torch.save(model.module.state_dict(), model_dir)
+
+        for k, v in log_info["test_metric"][-1].items():
+            if v > metric_best_val[k]:
+                metric_best_val[k] = v
+                metric_best_ep[k] = ep
 
         if ep >= args.warmup:
             lr_scher.step()
@@ -153,9 +163,9 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
             args.early_stop >= 5
             and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            val_his = log_info["test_metric"][-args.early_stop:]
-            val_his = [x["trans_acc"] for x in val_his]
-            if check_early_stop(val_his):
+            if should_early_stop_by_best_epoch(
+                metric_best_ep, ep, args.early_stop
+            ):
                 print(f"[INFO {worker_idx}] early_stop_break")
                 break
 

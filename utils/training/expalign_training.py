@@ -4,7 +4,8 @@ from torch.nn.functional import nll_loss
 from tqdm import tqdm
 
 from .common import (
-    calc_trans_loss, correct_trans_output, eval_seq_acc, warmup_lr_scheduler
+    calc_trans_loss, correct_trans_output, eval_seq_acc,
+    eval_token_acc, warmup_lr_scheduler
 )
 from ..tensor_utils import generate_cat_mask
 
@@ -290,7 +291,7 @@ def eval_expalign_ae(
     end_idx = tokenizer.token2idx[end]
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
-    trans_accs = []
+    trans_accs, token_accs = [], []
 
     iterx = tqdm(loader) if verbose else loader
     for graphs, tgt, atom_syms in iterx:
@@ -326,9 +327,16 @@ def eval_expalign_ae(
             token_pred = torch.argmax(token_logits, dim=-1)
             token_pred = correct_trans_output(token_pred, end_idx, pad_idx)
         trans_accs.append(eval_seq_acc(token_pred, tgt_idx[:, 1:], True))
+        token_accs.append(
+            eval_token_acc(token_pred, tgt_idx[:, 1:], pad_idx, True)
+        )
 
     trans_accs = torch.cat(trans_accs, dim=0).float()
-    return trans_accs.mean().item()
+    token_accs = torch.cat(token_accs, dim=0).float()
+    return {
+        "seq_acc": trans_accs.mean().item(),
+        "token_acc": token_accs.mean().item(),
+    }
 
 
 def train_expalign_stage2(
