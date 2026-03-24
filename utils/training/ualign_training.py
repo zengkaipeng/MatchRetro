@@ -70,11 +70,13 @@ def eval_g2s(
                 G=graph, tgt=trans_dec_ip, tgt_mask=diag_mask,
                 tgt_key_padding_mask=trans_op_mask
             )
-            trans_pred = torch.argmax(trans_logs, dim=-1)
-            trans_pred = correct_trans_output(trans_pred, end_idx, pad_idx)
+            trans_pred_raw = torch.argmax(trans_logs, dim=-1)
+            trans_pred = correct_trans_output(
+                trans_pred_raw.clone(), end_idx, pad_idx
+            )
         trans_acc = eval_seq_acc(trans_pred, trans_dec_op, True)
         token_acc = eval_token_acc(
-            trans_pred, trans_dec_op, pad_idx, return_tensor=True
+            trans_pred_raw, trans_dec_op, pad_idx, return_tensor=True
         )
         trans_accs.append(trans_acc)
         token_accs.append(token_acc)

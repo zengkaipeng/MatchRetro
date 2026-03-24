@@ -98,10 +98,12 @@ def eval_g2s_ddp(
                 G=graph, tgt=trans_dec_ip, tgt_mask=diag_mask,
                 tgt_key_padding_mask=trans_op_mask
             )
-            trans_pred = torch.argmax(trans_logits, dim=-1)
-            trans_pred = correct_trans_output(trans_pred, end_idx, pad_idx)
+            trans_pred_raw = torch.argmax(trans_logits, dim=-1)
+            trans_pred = correct_trans_output(
+                trans_pred_raw.clone(), end_idx, pad_idx
+            )
         A, B = eval_seq_acc(trans_pred, trans_dec_op, False)
-        C, D = eval_token_acc(trans_pred, trans_dec_op, pad_idx, False)
+        C, D = eval_token_acc(trans_pred_raw, trans_dec_op, pad_idx, False)
         trans_accs.update(val=A, num=B)
         token_accs.update(val=C, num=D)
         if verbose:

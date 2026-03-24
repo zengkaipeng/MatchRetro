@@ -324,11 +324,13 @@ def eval_expalign_ae(
                 tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
-            token_pred = torch.argmax(token_logits, dim=-1)
-            token_pred = correct_trans_output(token_pred, end_idx, pad_idx)
+            token_pred_raw = torch.argmax(token_logits, dim=-1)
+            token_pred = correct_trans_output(
+                token_pred_raw.clone(), end_idx, pad_idx
+            )
         trans_accs.append(eval_seq_acc(token_pred, tgt_idx[:, 1:], True))
         token_accs.append(
-            eval_token_acc(token_pred, tgt_idx[:, 1:], pad_idx, True)
+            eval_token_acc(token_pred_raw, tgt_idx[:, 1:], pad_idx, True)
         )
 
     trans_accs = torch.cat(trans_accs, dim=0).float()
