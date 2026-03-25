@@ -211,13 +211,14 @@ def _calc_stage2_match_loss(
 
 def train_expalign_ae(
     loader, model, optimizer, device, tokenizer, verbose=True,
-    warmup=False, pad="<PAD>", unk="<UNK>"
+    warmup=False, pad="<PAD>", unk="<UNK>", weight_match=1.0
 ):
     model = model.train()
 
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
     total_losses, token_losses, match_losses = [], [], []
+    weighted_match_losses = []
 
     if warmup:
         warmup_iters = len(loader) - 1
@@ -263,7 +264,7 @@ def train_expalign_ae(
             graph_mask=graphs.batch_mask,
             match_batch_idx=match_batch_idx,
         )
-        loss = token_loss + match_loss
+        loss = token_loss + weight_match * match_loss
 
         loss.backward()
         optimizer.step()
@@ -271,6 +272,7 @@ def train_expalign_ae(
         total_losses.append(loss.item())
         token_losses.append(token_loss.item())
         match_losses.append(match_loss.item())
+        weighted_match_losses.append((weight_match * match_loss).item())
 
         if warmup:
             warmup_sher.step()
@@ -279,6 +281,7 @@ def train_expalign_ae(
         "loss": float(np.mean(total_losses)),
         "token_loss": float(np.mean(token_losses)),
         "match_loss": float(np.mean(match_losses)),
+        "weighted_match_loss": float(np.mean(weighted_match_losses)),
     }
 
 

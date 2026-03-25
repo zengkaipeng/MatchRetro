@@ -16,14 +16,19 @@ from .expalign_training import (
 
 def train_expalign_ae_ddp(
     loader, model, optimizer, device, tokenizer, unk="<UNK>",
-    pad_token="<PAD>", warmup=False, verbose=False
+    pad_token="<PAD>", warmup=False, verbose=False, weight_match=1.0
 ):
     model = model.train()
 
     losses = MetricCollector("loss", type_fmt=":.3f")
     token_losses = MetricCollector("token_loss", type_fmt=":.3f")
     match_losses = MetricCollector("match_loss", type_fmt=":.3f")
-    manager = MetricManager([losses, token_losses, match_losses])
+    weighted_match_losses = MetricCollector(
+        "weighted_match_loss", type_fmt=":.3f"
+    )
+    manager = MetricManager([
+        losses, token_losses, match_losses, weighted_match_losses
+    ])
     pad_idx = tokenizer.token2idx[pad_token]
     unk_idx = tokenizer.token2idx[unk]
 
@@ -78,7 +83,7 @@ def train_expalign_ae_ddp(
             graph_mask=graphs.batch_mask,
             match_batch_idx=match_batch_idx,
         )
-        loss = token_loss + match_loss
+        loss = token_loss + weight_match * match_loss
 
         loss.backward()
         optimizer.step()
@@ -86,6 +91,7 @@ def train_expalign_ae_ddp(
         losses.update(loss.item())
         token_losses.update(token_loss.item())
         match_losses.update(match_loss.item())
+        weighted_match_losses.update((weight_match * match_loss).item())
 
         if warmup:
             warmup_sher.step()

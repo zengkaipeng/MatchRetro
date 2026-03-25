@@ -57,6 +57,10 @@ if __name__ == "__main__":
     parser.add_argument("--device", default=-1, type=int, help="cuda device id")
     parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
     parser.add_argument(
+        "--weight_match", type=float, default=1.0,
+        help="weight for match loss in stage-I (AE) training"
+    )
+    parser.add_argument(
         "--base_log", default="log_expaling_ae", type=str,
         help="base directory for logs/checkpoints"
     )
@@ -176,6 +180,7 @@ if __name__ == "__main__":
             pad="<PAD>",
             unk="<UNK>",
             warmup=(ep < args.warmup),
+            weight_match=args.weight_match,
         )
         log_info["train_loss"].append(loss)
 
