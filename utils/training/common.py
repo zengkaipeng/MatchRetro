@@ -58,6 +58,26 @@ def eval_token_acc(trans_pred, trans_lb, pad_idx, return_tensor=False):
     return correct_mask.sum().item(), valid_mask.sum().item()
 
 
+def ensure_no_unk_token_batch(
+    token_batch, tokenizer, unk_token="<UNK>", context=""
+):
+    if unk_token not in tokenizer.token2idx:
+        raise ValueError(f"unk token {unk_token} not found in tokenizer")
+    unknown = sorted({
+        tok for seq in token_batch for tok in seq
+        if tok not in tokenizer.token2idx
+    })
+    if len(unknown) == 0:
+        return
+    prefix = f"[{context}] " if context else ""
+    preview = unknown[:20]
+    raise ValueError(
+        prefix
+        + f"Found {len(unknown)} unknown tokens not in tokenizer. "
+        + f"Examples: {preview}"
+    )
+
+
 class Summary(Enum):
     NONE, SUM, AVERAGE, COUNT = 0, 1, 2, 3
 

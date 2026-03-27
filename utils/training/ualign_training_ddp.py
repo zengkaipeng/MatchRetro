@@ -5,27 +5,35 @@ import torch
 from ..tensor_utils import generate_tgt_mask
 from .common import (
     warmup_lr_scheduler, calc_trans_loss, eval_seq_acc, eval_token_acc,
-    correct_trans_output, MetricCollector, MetricManager
+    correct_trans_output, MetricCollector, MetricManager,
+    ensure_no_unk_token_batch
 )
 
 
 def train_g2s_ddp(
     loader, model, optimizer, device, tokenizer, unk='<UNK>',
-    pad_token='<PAD>',  warmup=False, verbose=False
+    pad_token='<PAD>',  warmup=False, verbose=False, grad_accum_steps=1
 ):
+    if grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps should be >= 1")
     model = model.train()
     losses = MetricCollector('loss', type_fmt=':.3f')
     manager = MetricManager([losses])
     ignore_idx = tokenizer.token2idx[pad_token]
     unk_idx = tokenizer.token2idx[unk]
-    its, total_len = 1, len(loader)
+    total_len = len(loader)
+    accum_steps = 1 if warmup else grad_accum_steps
     if warmup:
         warmup_iters = len(loader) - 1
         warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
 
+    optimizer.zero_grad()
     iterx = tqdm(loader, desc='train') if verbose else loader
-    for graph, tran in iterx:
+    for step, (graph, tran) in enumerate(iterx, 1):
         graph = graph.to(device, non_blocking=True)
+        ensure_no_unk_token_batch(
+            tran, tokenizer, unk_token=unk, context="train_g2s_ddp"
+        )
         tops = torch.LongTensor(tokenizer.encode2d(tran))
         tops = tops.to(device, non_blocking=True)
         assert torch.all(tops != unk_idx).item(), \
@@ -45,11 +53,10 @@ def train_g2s_ddp(
         )
 
         loss = calc_trans_loss(trans_logs, trans_dec_op, ignore_idx, lbsm=0)
-        loss.backward()
-
-        optimizer.step()
-        optimizer.zero_grad()
-        its += 1
+        (loss / accum_steps).backward()
+        if (step % accum_steps == 0) or (step == total_len):
+            optimizer.step()
+            optimizer.zero_grad()
         losses.update(loss.item())
 
         if warmup:
@@ -79,6 +86,9 @@ def eval_g2s_ddp(
 
     for graph, tran in iterx:
         graph = graph.to(device, non_blocking=True)
+        ensure_no_unk_token_batch(
+            tran, tokenizer, unk_token=unk_token, context="eval_g2s_ddp"
+        )
         tops = torch.LongTensor(tokenizer.encode2d(tran))
         tops = tops.to(device, non_blocking=True)
         assert torch.all(tops != unk_idx).item(), \

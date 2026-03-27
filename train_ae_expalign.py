@@ -82,6 +82,12 @@ if __name__ == "__main__":
     )
     parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
     parser.add_argument(
+        "--grad_accum_steps",
+        type=int,
+        default=1,
+        help="gradient accumulation steps (disabled during warmup epochs)",
+    )
+    parser.add_argument(
         "--kill_protect",
         type=int,
         default=0,
@@ -181,6 +187,7 @@ if __name__ == "__main__":
             unk="<UNK>",
             warmup=(ep < args.warmup),
             weight_match=args.weight_match,
+            grad_accum_steps=args.grad_accum_steps,
         )
         log_info["train_loss"].append(loss)
 

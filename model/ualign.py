@@ -151,7 +151,9 @@ class UAlign(torch.nn.Module):
             log_add[alive] = pred_log
             log_logits = log_logits + log_add
 
-            alive[alive] = pred != end_idx
+            next_alive = alive.clone()
+            next_alive[alive] = pred != end_idx
+            alive = next_alive
 
         return res, log_logits
 

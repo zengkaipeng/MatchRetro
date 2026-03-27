@@ -16,8 +16,11 @@ from .expalign_training import (
 
 def train_expalign_ae_ddp(
     loader, model, optimizer, device, tokenizer, unk="<UNK>",
-    pad_token="<PAD>", warmup=False, verbose=False, weight_match=1.0
+    pad_token="<PAD>", warmup=False, verbose=False, weight_match=1.0,
+    grad_accum_steps=1
 ):
+    if grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps should be >= 1")
     model = model.train()
 
     losses = MetricCollector("loss", type_fmt=":.3f")
@@ -31,13 +34,16 @@ def train_expalign_ae_ddp(
     ])
     pad_idx = tokenizer.token2idx[pad_token]
     unk_idx = tokenizer.token2idx[unk]
+    total_steps = len(loader)
+    accum_steps = 1 if warmup else grad_accum_steps
 
     if warmup:
         warmup_iters = len(loader) - 1
         warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
 
+    optimizer.zero_grad()
     iterx = tqdm(loader, desc="train") if verbose else loader
-    for graphs, tgt, atom_syms in iterx:
+    for step, (graphs, tgt, atom_syms) in enumerate(iterx, 1):
         graphs = graphs.to(device, non_blocking=True)
         (
             tgt_idx,
@@ -85,9 +91,10 @@ def train_expalign_ae_ddp(
         )
         loss = token_loss + weight_match * match_loss
 
-        loss.backward()
-        optimizer.step()
-        optimizer.zero_grad()
+        (loss / accum_steps).backward()
+        if (step % accum_steps == 0) or (step == total_steps):
+            optimizer.step()
+            optimizer.zero_grad()
         losses.update(loss.item())
         token_losses.update(token_loss.item())
         match_losses.update(match_loss.item())
@@ -172,8 +179,11 @@ def eval_expalign_ae_ddp(
 
 def train_expalign_stage2_ddp(
     loader, model, optimizer, device, tokenizer, cls_weight=1.0, verbose=False,
-    match_weight=1.0, unk="<UNK>", pad_token="<PAD>", warmup=False
+    match_weight=1.0, unk="<UNK>", pad_token="<PAD>", warmup=False,
+    grad_accum_steps=1
 ):
+    if grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps should be >= 1")
     model = model.train()
     losses = MetricCollector("loss", type_fmt=":.3f")
     token_losses = MetricCollector("token_loss", type_fmt=":.3f")
@@ -193,13 +203,16 @@ def train_expalign_stage2_ddp(
     ])
     pad_idx = tokenizer.token2idx[pad_token]
     unk_idx = tokenizer.token2idx[unk]
+    total_steps = len(loader)
+    accum_steps = 1 if warmup else grad_accum_steps
 
     if warmup:
         warmup_iters = len(loader) - 1
         warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
 
+    optimizer.zero_grad()
     iterx = tqdm(loader, desc="train") if verbose else loader
-    for graphs, tgt, atom_syms, reac_am_info in iterx:
+    for step, (graphs, tgt, atom_syms, reac_am_info) in enumerate(iterx, 1):
         graphs = graphs.to(device, non_blocking=True)
         (
             tgt_idx,
@@ -246,9 +259,10 @@ def train_expalign_stage2_ddp(
         )
         loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
 
-        loss.backward()
-        optimizer.step()
-        optimizer.zero_grad()
+        (loss / accum_steps).backward()
+        if (step % accum_steps == 0) or (step == total_steps):
+            optimizer.step()
+            optimizer.zero_grad()
         losses.update(loss.item())
         token_losses.update(token_loss.item())
         cls_losses.update(cls_loss.item())

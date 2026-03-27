@@ -5,7 +5,7 @@ from tqdm import tqdm
 
 from .common import (
     calc_trans_loss, correct_trans_output, eval_seq_acc,
-    eval_token_acc, warmup_lr_scheduler
+    eval_token_acc, warmup_lr_scheduler, ensure_no_unk_token_batch
 )
 from ..tensor_utils import generate_cat_mask
 
@@ -14,6 +14,10 @@ def _build_expalign_ae_inputs(
     graphs, tgt_tokens, atom_syms, tokenizer,
     pad_token, device, non_blocking=False
 ):
+    ensure_no_unk_token_batch(
+        tgt_tokens, tokenizer, unk_token="<UNK>",
+        context="_build_expalign_ae_inputs"
+    )
     pad_idx = tokenizer.token2idx[pad_token]
     tgt_idx, token_atom_idx = tokenizer.encode2d(
         tgt_tokens, pad_token=pad_token, return_corr_atom=True
@@ -142,6 +146,10 @@ def _build_expalign_stage2_inputs(
     device,
     non_blocking=False,
 ):
+    ensure_no_unk_token_batch(
+        tgt_tokens, tokenizer, unk_token="<UNK>",
+        context="_build_expalign_stage2_inputs"
+    )
     pad_idx = tokenizer.token2idx[pad_token]
     tgt_idx, token_atom_idx = tokenizer.encode2d(
         tgt_tokens, pad_token=pad_token, return_corr_atom=True
@@ -211,21 +219,27 @@ def _calc_stage2_match_loss(
 
 def train_expalign_ae(
     loader, model, optimizer, device, tokenizer, verbose=True,
-    warmup=False, pad="<PAD>", unk="<UNK>", weight_match=1.0
+    warmup=False, pad="<PAD>", unk="<UNK>", weight_match=1.0,
+    grad_accum_steps=1
 ):
+    if grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps should be >= 1")
     model = model.train()
 
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
     total_losses, token_losses, match_losses = [], [], []
     weighted_match_losses = []
+    total_steps = len(loader)
+    accum_steps = 1 if warmup else grad_accum_steps
 
     if warmup:
         warmup_iters = len(loader) - 1
         warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
 
+    optimizer.zero_grad()
     iterx = tqdm(loader) if verbose else loader
-    for graphs, tgt, atom_syms in iterx:
+    for step, (graphs, tgt, atom_syms) in enumerate(iterx, 1):
         graphs = graphs.to(device)
         (
             tgt_idx,
@@ -266,9 +280,10 @@ def train_expalign_ae(
         )
         loss = token_loss + weight_match * match_loss
 
-        loss.backward()
-        optimizer.step()
-        optimizer.zero_grad()
+        (loss / accum_steps).backward()
+        if (step % accum_steps == 0) or (step == total_steps):
+            optimizer.step()
+            optimizer.zero_grad()
         total_losses.append(loss.item())
         token_losses.append(token_loss.item())
         match_losses.append(match_loss.item())
@@ -346,21 +361,27 @@ def eval_expalign_ae(
 
 def train_expalign_stage2(
     loader, model, optimizer, device, tokenizer, cls_weight=1.0,
-    match_weight=1.0, verbose=True, warmup=False, pad="<PAD>", unk="<UNK>"
+    match_weight=1.0, verbose=True, warmup=False, pad="<PAD>", unk="<UNK>",
+    grad_accum_steps=1
 ):
+    if grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps should be >= 1")
     model = model.train()
     pad_idx = tokenizer.token2idx[pad]
     unk_idx = tokenizer.token2idx[unk]
     total_losses = []
     token_losses, cls_losses, match_losses = [], [], []
     weighted_cls_losses, weighted_match_losses = [], []
+    total_steps = len(loader)
+    accum_steps = 1 if warmup else grad_accum_steps
 
     if warmup:
         warmup_iters = len(loader) - 1
         warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
 
+    optimizer.zero_grad()
     iterx = tqdm(loader) if verbose else loader
-    for graphs, tgt, atom_syms, reac_am_info in iterx:
+    for step, (graphs, tgt, atom_syms, reac_am_info) in enumerate(iterx, 1):
         graphs = graphs.to(device)
         (
             tgt_idx,
@@ -400,9 +421,10 @@ def train_expalign_stage2(
         )
         loss = token_loss + cls_weight * cls_loss + match_weight * match_loss
 
-        loss.backward()
-        optimizer.step()
-        optimizer.zero_grad()
+        (loss / accum_steps).backward()
+        if (step % accum_steps == 0) or (step == total_steps):
+            optimizer.step()
+            optimizer.zero_grad()
         total_losses.append(loss.item())
         token_losses.append(token_loss.item())
         cls_losses.append(cls_loss.item())

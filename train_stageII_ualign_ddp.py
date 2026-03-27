@@ -153,6 +153,7 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
             unk="<UNK>",
             warmup=(ep < args.warmup),
             verbose=verbose,
+            grad_accum_steps=args.grad_accum_steps,
         )
         valid_results = eval_g2s_ddp(
             loader=valid_loader,
@@ -277,6 +278,12 @@ if __name__ == "__main__":
         help="gamma for ExponentialLR scheduler"
     )
     parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
+    parser.add_argument(
+        "--grad_accum_steps",
+        type=int,
+        default=1,
+        help="gradient accumulation steps (disabled during warmup epochs)",
+    )
     parser.add_argument(
         "--kill_protect",
         type=int,

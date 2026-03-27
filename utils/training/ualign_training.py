@@ -4,23 +4,33 @@ import torch
 
 from .common import (
     calc_trans_loss, eval_seq_acc, eval_token_acc,
-    correct_trans_output, warmup_lr_scheduler
+    correct_trans_output, warmup_lr_scheduler,
+    ensure_no_unk_token_batch
 )
 from ..tensor_utils import generate_tgt_mask
 
 
 def train_g2s(
     loader, model, optimizer, device, tokenizer, verbose=True,
-    warmup=False, pad="<PAD>", unk='<UNK>'
+    warmup=False, pad="<PAD>", unk='<UNK>', grad_accum_steps=1
 ):
+    if grad_accum_steps < 1:
+        raise ValueError("grad_accum_steps should be >= 1")
     model, pad_idx = model.train(), tokenizer.token2idx[pad]
     unk_idx, train_loss = tokenizer.token2idx[unk], []
+    total_steps = len(loader)
+    accum_steps = 1 if warmup else grad_accum_steps
     if warmup:
         warmup_iters = len(loader) - 1
         warmup_sher = warmup_lr_scheduler(optimizer, warmup_iters, 5e-2)
 
-    for graphs, tgt in tqdm(loader) if verbose else loader:
+    optimizer.zero_grad()
+    iterx = tqdm(loader) if verbose else loader
+    for step, (graphs, tgt) in enumerate(iterx, 1):
         graphs = graphs.to(device)
+        ensure_no_unk_token_batch(
+            tgt, tokenizer, unk_token=unk, context="train_g2s"
+        )
         tgt_idx = tokenizer.encode2d(tgt, pad_token=pad)
         tgt_idx = torch.LongTensor(tgt_idx).to(device)
         assert torch.all(tgt_idx != unk_idx).item(), \
@@ -34,9 +44,10 @@ def train_g2s(
         )
 
         loss = calc_trans_loss(trans_logits, tgt_output, pad_idx, lbsm=0)
-        loss.backward()
-        optimizer.step()
-        optimizer.zero_grad()
+        (loss / accum_steps).backward()
+        if (step % accum_steps == 0) or (step == total_steps):
+            optimizer.step()
+            optimizer.zero_grad()
         train_loss.append(loss.item())
 
         if warmup:
@@ -56,6 +67,9 @@ def eval_g2s(
 
     for graph, tran in tqdm(loader) if verbose else loader:
         graph = graph.to(device)
+        ensure_no_unk_token_batch(
+            tran, tokenizer, unk_token=unk, context="eval_g2s"
+        )
         tops = tokenizer.encode2d(tran, pad_token=pad)
         tops = torch.LongTensor(tops).to(device)
         assert torch.all(tops != unk_idx).item(), \

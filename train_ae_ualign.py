@@ -103,6 +103,10 @@ if __name__ == '__main__':
         help='the epochs of warmup epochs'
     )
     parser.add_argument(
+        '--grad_accum_steps', type=int, default=1,
+        help='gradient accumulation steps (disabled during warmup epochs)'
+    )
+    parser.add_argument(
         '--kill_protect', type=int, default=0,
         help='minimum epoch index to enable early-stop checking'
     )
@@ -194,7 +198,8 @@ if __name__ == '__main__':
         loss = train_g2s(
             loader=train_loader, model=model, optimizer=optimizer,
             tokenizer=tokenizer, device=device, pad='<PAD>', unk="<UNK>",
-            warmup=(ep < args.warmup)
+            warmup=(ep < args.warmup),
+            grad_accum_steps=args.grad_accum_steps,
         )
         log_info['train_loss'].append(loss)
 

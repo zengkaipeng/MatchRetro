@@ -117,6 +117,7 @@ def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
             device=device,
             warmup=(ep < args.warmup),
             verbose=verbose,
+            grad_accum_steps=args.grad_accum_steps,
         )
 
         test_results = eval_g2s_ddp(
@@ -260,6 +261,12 @@ if __name__ == "__main__":
         type=int,
         default=4,
         help="number of warmup epochs",
+    )
+    parser.add_argument(
+        "--grad_accum_steps",
+        type=int,
+        default=1,
+        help="gradient accumulation steps (disabled during warmup epochs)",
     )
     parser.add_argument(
         "--kill_protect",
