@@ -462,6 +462,26 @@ class ExpAlign(torch.nn.Module):
                 "tokenizer atom-symbol mapping size mismatch with vocabulary"
             )
 
+        memory_cache = self.decoder.build_memory_cache(memory)
+        alive_cache = [None for _ in self.decoder.layers]
+        alive_idx = torch.arange(bs, device=device)
+        alive_hidden = None
+        for step_idx in range(res.shape[1]):
+            tok_step = res[:, step_idx: step_idx + 1]
+            pos_step = token_pos[:, step_idx: step_idx + 1]
+            tok_emb = self.word_emb(tok_step)
+            type_emb = self._build_type_embedding(pos_step, dtype=tok_emb.dtype)
+            posed_tok = tok_emb + type_emb
+            out_step, alive_cache = self.decoder.forward_kv_cache(
+                tgt=posed_tok,
+                self_cache=alive_cache,
+                memory_cache=memory_cache,
+                memory_key_padding_mask=memory_padding,
+                memory_select_idx=alive_idx,
+                step_idx=step_idx,
+            )
+            alive_hidden = out_step[:, -1]
+
         for _ in range(max_len):
             neg_inf_mask = torch.logical_and(
                 torch.isinf(log_logits), log_logits < 0
@@ -481,19 +501,12 @@ class ExpAlign(torch.nn.Module):
             new_pos = torch.ones((bs,), dtype=torch.long, device=device) * -1
             alive_mask = alive
             alive_idx = torch.where(alive_mask)[0]
-            res_alive = res[alive_idx]
-            pos_alive = token_pos[alive_idx]
-            n_alive = res_alive.shape[0]
-
-            token_logits = self.decode_token_a_step(
-                memory=memory[alive_idx],
-                tgt=res_alive,
-                token_pos=pos_alive,
-                memory_padding=memory_padding[alive_idx],
-                tgt_mask=generate_square_subsequent_mask(
-                    res_alive.shape[1], device
-                ),
-            )
+            n_alive = alive_idx.shape[0]
+            if alive_hidden is None or alive_hidden.shape[0] != n_alive:
+                raise RuntimeError(
+                    "decode_seq KV-cache state mismatch with alive candidates."
+                )
+            token_logits = self.out_layer(alive_hidden)
             token_logp = torch.log_softmax(token_logits, dim=-1)
             step_scores = token_logp.clone()
             cand_pos = torch.ones(
@@ -524,23 +537,19 @@ class ExpAlign(torch.nn.Module):
             cls_need = torch.logical_and(atom_cand, has_eq)
             cls_row, cls_col = torch.where(cls_need)
             if cls_row.numel() > 0:
-                cls_tgt = torch.cat(
-                    [
-                        res_alive[cls_row],
-                        vocab_ids[cls_col].unsqueeze(-1),
-                    ],
-                    dim=-1,
+                cls_cache = self.decoder.cache_index(alive_cache, cls_row)
+                cls_token = vocab_ids[cls_col].unsqueeze(-1)
+                cls_query = self.word_emb(cls_token)
+                cls_out, _ = self.decoder.forward_kv_cache(
+                    tgt=cls_query,
+                    self_cache=cls_cache,
+                    memory_cache=memory_cache,
+                    memory_key_padding_mask=memory_padding,
+                    memory_select_idx=alive_idx[cls_row],
+                    step_idx=res.shape[1],
                 )
-                cls_pos_prefix = pos_alive[cls_row]
-                cls_logits, cls_last_hidden = self._decode_cls_hidden_a_step(
-                    memory=memory[alive_idx[cls_row]],
-                    tgt=cls_tgt,
-                    token_pos=cls_pos_prefix,
-                    memory_padding=memory_padding[alive_idx[cls_row]],
-                    tgt_mask=generate_square_subsequent_mask(
-                        cls_tgt.shape[1], device
-                    ),
-                )
+                cls_last_hidden = cls_out[:, -1]
+                cls_logits = self.cls_layer(cls_last_hidden)
                 cls_prob = torch.softmax(cls_logits, dim=-1)
                 cls_no_match = cls_prob[:, 1] > 0.5
 
@@ -615,10 +624,35 @@ class ExpAlign(torch.nn.Module):
                 dim=-1,
             )
 
-            alive = torch.logical_and(alive, new_tokens != end_idx)
+            next_alive = torch.logical_and(alive, new_tokens != end_idx)
             matched = new_pos >= 0
             if torch.any(matched).item():
                 occupied[matched, new_pos[matched]] = True
+            survive_in_alive = new_tokens[alive_idx] != end_idx
+            if torch.any(survive_in_alive).item():
+                keep_local = torch.where(survive_in_alive)[0]
+                keep_global = alive_idx[keep_local]
+                keep_cache = self.decoder.cache_index(alive_cache, keep_local)
+                keep_tok = new_tokens[keep_global].unsqueeze(-1)
+                keep_pos = new_pos[keep_global].unsqueeze(-1)
+                keep_tok_emb = self.word_emb(keep_tok)
+                keep_type_emb = self._build_type_embedding(
+                    keep_pos, dtype=keep_tok_emb.dtype
+                )
+                keep_query = keep_tok_emb + keep_type_emb
+                keep_out, alive_cache = self.decoder.forward_kv_cache(
+                    tgt=keep_query,
+                    self_cache=keep_cache,
+                    memory_cache=memory_cache,
+                    memory_key_padding_mask=memory_padding,
+                    memory_select_idx=keep_global,
+                    step_idx=res.shape[1] - 1,
+                )
+                alive_hidden = keep_out[:, -1]
+            else:
+                alive_cache = [None for _ in self.decoder.layers]
+                alive_hidden = None
+            alive = next_alive
 
         return res, log_logits, token_pos
 
