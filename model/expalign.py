@@ -656,6 +656,7 @@ class ExpAlign(torch.nn.Module):
 
         return res, log_logits, token_pos
 
+    @torch.no_grad()
     def beam_search(
         self,
         G,
@@ -714,6 +715,25 @@ class ExpAlign(torch.nn.Module):
         occupied = torch.zeros(
             (bs, memory.shape[1]), dtype=torch.bool, device=device
         )
+        memory_cache = self.decoder.build_memory_cache(memory)
+        alive_cache = [None for _ in self.decoder.layers]
+        alive_hidden = None
+        init_idx = torch.arange(bs, device=device)
+        for step_idx in range(res.shape[1]):
+            tok_step = res[:, step_idx: step_idx + 1]
+            pos_step = token_pos[:, step_idx: step_idx + 1]
+            tok_emb = self.word_emb(tok_step)
+            type_emb = self._build_type_embedding(pos_step, dtype=tok_emb.dtype)
+            posed_tok = tok_emb + type_emb
+            out_step, alive_cache = self.decoder.forward_kv_cache(
+                tgt=posed_tok,
+                self_cache=alive_cache,
+                memory_cache=memory_cache,
+                memory_key_padding_mask=memory_padding,
+                memory_select_idx=init_idx,
+                step_idx=step_idx,
+            )
+            alive_hidden = out_step[:, -1]
 
         for _ in range(max_len):
             invalid = torch.logical_and(
@@ -723,6 +743,17 @@ class ExpAlign(torch.nn.Module):
             if not torch.any(valid).item():
                 break
             if torch.any(torch.logical_not(valid)).item():
+                old_alive = alive.clone()
+                if torch.any(old_alive).item():
+                    keep_alive = valid[old_alive]
+                    if torch.any(keep_alive).item():
+                        alive_hidden = alive_hidden[keep_alive]
+                        alive_cache = self.decoder.cache_index(
+                            alive_cache, torch.where(keep_alive)[0]
+                        )
+                    else:
+                        alive_hidden = None
+                        alive_cache = [None for _ in self.decoder.layers]
                 res = res[valid]
                 token_pos = token_pos[valid]
                 belong = belong[valid]
@@ -736,6 +767,7 @@ class ExpAlign(torch.nn.Module):
             dead = torch.logical_not(alive)
             seq_cand, pos_cand, bel_cand = [], [], []
             log_cand, alive_cand, close_cand, occ_cand = [], [], [], []
+            ref_cand = []
 
             if torch.any(dead).item():
                 n_dead = dead.sum().item()
@@ -771,6 +803,9 @@ class ExpAlign(torch.nn.Module):
                 ))
                 close_cand.append(n_close[dead])
                 occ_cand.append(occupied[dead])
+                ref_cand.append(
+                    torch.full((n_dead,), -1, dtype=torch.long, device=device)
+                )
 
             res_alive = res[alive]
             pos_alive = token_pos[alive]
@@ -778,16 +813,13 @@ class ExpAlign(torch.nn.Module):
             log_alive = log_logits[alive]
             close_alive = n_close[alive]
             occ_alive = occupied[alive]
+            n_alive = res_alive.shape[0]
+            if alive_hidden is None or alive_hidden.shape[0] != n_alive:
+                raise RuntimeError(
+                    "beam_search KV-cache state mismatch with alive candidates."
+                )
 
-            token_logits = self.decode_token_a_step(
-                memory=memory[bel_alive],
-                tgt=res_alive,
-                token_pos=pos_alive,
-                memory_padding=memory_padding[bel_alive],
-                tgt_mask=generate_square_subsequent_mask(
-                    res_alive.shape[1], device
-                ),
-            )
+            token_logits = self.out_layer(alive_hidden)
             token_logp = torch.log_softmax(token_logits, dim=-1)
             dup = min(token_logp.shape[-1], beam_token)
             top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
@@ -824,6 +856,8 @@ class ExpAlign(torch.nn.Module):
             alive_tok = alive_tok.reshape(-1)
             close_tok = close_tok.reshape(-1)
             occ_tok = occ_tok.reshape(-1, occ_tok.shape[-1])
+            tok_ref = torch.arange(res_tok.shape[0], device=device)
+            tok_cache = self.decoder.cache_expand(alive_cache, dup)
 
             last_token = res_tok[:, -1]
             atom_sym_idx = self._get_last_atom_sym_idx(
@@ -842,6 +876,7 @@ class ExpAlign(torch.nn.Module):
                 alive_cand.append(alive_tok[skip_cls_match])
                 close_cand.append(close_tok[skip_cls_match])
                 occ_cand.append(occ_tok[skip_cls_match])
+                ref_cand.append(tok_ref[skip_cls_match])
 
             atom_alive = torch.logical_and(alive_tok, atom_sym_idx != 0)
 
@@ -866,6 +901,7 @@ class ExpAlign(torch.nn.Module):
                     alive_cand.append(alive_tok[no_match_rows])
                     close_cand.append(close_tok[no_match_rows])
                     occ_cand.append(occ_tok[no_match_rows])
+                    ref_cand.append(tok_ref[no_match_rows])
 
                 rem_rows = atom_rows[can_match]
                 if rem_rows.numel() > 0:
@@ -877,16 +913,18 @@ class ExpAlign(torch.nn.Module):
                     close_rem = close_tok[rem_rows]
                     occ_rem = occ_tok[rem_rows]
                     eq_rem = eq_mask[can_match]
-
-                    cls_logits = self.decode_cls_a_step(
-                        memory=memory[bel_rem],
-                        tgt=res_rem,
-                        token_pos=pos_rem[:, :-1],
-                        memory_padding=memory_padding[bel_rem],
-                        tgt_mask=generate_square_subsequent_mask(
-                            res_rem.shape[1], device
-                        ),
+                    cache_rem = self.decoder.cache_index(tok_cache, rem_rows)
+                    cls_query = self.word_emb(res_rem[:, -1:])
+                    cls_out, _ = self.decoder.forward_kv_cache(
+                        tgt=cls_query,
+                        self_cache=cache_rem,
+                        memory_cache=memory_cache,
+                        memory_key_padding_mask=memory_padding,
+                        memory_select_idx=bel_rem,
+                        step_idx=res.shape[1],
                     )
+                    cls_hidden = cls_out[:, -1]
+                    cls_logits = self.cls_layer(cls_hidden)
                     cls_logp = torch.log_softmax(cls_logits, dim=-1)
 
                     res_cls = res_rem[:, None].repeat(1, 2, 1)
@@ -899,6 +937,9 @@ class ExpAlign(torch.nn.Module):
                     eq_cls = eq_rem[:, None].repeat(1, 2, 1)
                     cls_idx = torch.LongTensor([0, 1]).to(device)
                     cls_idx = cls_idx.unsqueeze(0).repeat(res_rem.shape[0], 1)
+                    cls_ref = tok_ref[rem_rows][:, None].repeat(1, 2)
+                    rem_idx = torch.arange(res_rem.shape[0], device=device)
+                    rem_idx = rem_idx[:, None].repeat(1, 2)
 
                     cls_neg2 = cls_idx == 1
                     if torch.any(cls_neg2).item():
@@ -910,6 +951,7 @@ class ExpAlign(torch.nn.Module):
                         alive_cand.append(alive_cls[cls_neg2])
                         close_cand.append(close_cls[cls_neg2])
                         occ_cand.append(occ_cls[cls_neg2])
+                        ref_cand.append(cls_ref[cls_neg2])
 
                     cls_match = torch.logical_not(cls_neg2)
                     if torch.any(cls_match).item():
@@ -921,16 +963,20 @@ class ExpAlign(torch.nn.Module):
                         close_mt = close_cls[cls_match]
                         occ_mt = occ_cls[cls_match]
                         eq_mt = eq_cls[cls_match]
-
-                        match_logits = self.decode_match_a_step(
-                            memory=memory[bel_mt],
-                            tgt=res_mt,
-                            token_pos=pos_mt[:, :-1],
-                            memory_padding=memory_padding[bel_mt],
-                            tgt_mask=generate_square_subsequent_mask(
-                                res_mt.shape[1], device
-                            ),
+                        ref_mt = cls_ref[cls_match]
+                        rem_mt = rem_idx[cls_match]
+                        match_hidden = cls_hidden[rem_mt]
+                        mem_mt = memory[bel_mt]
+                        pair_feat = torch.cat(
+                            [
+                                match_hidden.unsqueeze(1).expand(
+                                    -1, mem_mt.shape[1], -1
+                                ),
+                                mem_mt,
+                            ],
+                            dim=-1,
                         )
+                        match_logits = self.matcher(pair_feat).squeeze(-1)
                         masked_match = match_logits.masked_fill(
                             torch.logical_not(eq_mt), float("-inf")
                         )
@@ -955,6 +1001,7 @@ class ExpAlign(torch.nn.Module):
                         cidx = torch.arange(mdup, device=device)
                         cidx = cidx[None, :].expand(res_mt.shape[0], -1)
                         occ_out[ridx, cidx, chosen] = True
+                        ref_out = ref_mt[:, None].repeat(1, mdup)
 
                         seq_cand.append(res_out.reshape(-1, res_out.shape[-1]))
                         pos_cand.append(pos_out.reshape(-1, pos_out.shape[-1]))
@@ -963,6 +1010,7 @@ class ExpAlign(torch.nn.Module):
                         alive_cand.append(alive_out.reshape(-1))
                         close_cand.append(close_out.reshape(-1))
                         occ_cand.append(occ_out.reshape(-1, occ_out.shape[-1]))
+                        ref_cand.append(ref_out.reshape(-1))
 
             res = torch.cat(seq_cand, dim=0)
             token_pos = torch.cat(pos_cand, dim=0)
@@ -971,6 +1019,7 @@ class ExpAlign(torch.nn.Module):
             alive = torch.cat(alive_cand, dim=0)
             n_close = torch.cat(close_cand, dim=0)
             occupied = torch.cat(occ_cand, dim=0)
+            cache_ref = torch.cat(ref_cand, dim=0)
 
             unfinished_memory = torch.any(
                 torch.logical_and(
@@ -995,6 +1044,7 @@ class ExpAlign(torch.nn.Module):
             n_close = n_close[order]
             alive = alive[order]
             occupied = occupied[order]
+            cache_ref = cache_ref[order]
 
             topk_mask = generate_topk_mask(belong, bs, beam)
             log_logits = log_logits[topk_mask]
@@ -1004,6 +1054,34 @@ class ExpAlign(torch.nn.Module):
             n_close = n_close[topk_mask]
             alive = alive[topk_mask]
             occupied = occupied[topk_mask]
+            cache_ref = cache_ref[topk_mask]
+
+            if torch.any(alive).item():
+                ref_alive = cache_ref[alive]
+                if torch.any(ref_alive < 0).item():
+                    raise RuntimeError(
+                        "Invalid cache reference found for alive beam candidate."
+                    )
+                base_cache = self.decoder.cache_index(tok_cache, ref_alive)
+                tok_alive = res[alive, -1:]
+                pos_alive_last = token_pos[alive, -1:]
+                tok_emb = self.word_emb(tok_alive)
+                type_emb = self._build_type_embedding(
+                    pos_alive_last, dtype=tok_emb.dtype
+                )
+                posed_tok = tok_emb + type_emb
+                out_alive, alive_cache = self.decoder.forward_kv_cache(
+                    tgt=posed_tok,
+                    self_cache=base_cache,
+                    memory_cache=memory_cache,
+                    memory_key_padding_mask=memory_padding,
+                    memory_select_idx=belong[alive],
+                    step_idx=res.shape[1] - 1,
+                )
+                alive_hidden = out_alive[:, -1]
+            else:
+                alive_hidden = None
+                alive_cache = [None for _ in self.decoder.layers]
 
             if not torch.any(alive).item():
                 break
