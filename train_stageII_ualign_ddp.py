@@ -249,7 +249,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--smiles_aug_prob",
         type=float,
-        default=0.5,
+        default=1.0,
         help="smiles randomization probability for train split",
     )
     parser.add_argument(
