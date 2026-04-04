@@ -228,30 +228,3 @@ class CachedTransformerDecoder(torch.nn.TransformerDecoder):
         if self.norm is not None:
             x = self.norm(x)
         return x, new_cache
-
-    @staticmethod
-    def cache_index(cache, index):
-        out = []
-        for layer_cache in cache:
-            if layer_cache is None:
-                out.append(None)
-            else:
-                out.append((layer_cache[0][index], layer_cache[1][index]))
-        return out
-
-    @staticmethod
-    def cache_expand(cache, dup):
-        out = []
-        for layer_cache in cache:
-            if layer_cache is None:
-                out.append(None)
-                continue
-            key, value = layer_cache
-            key = key[:, None].expand(-1, dup, -1, -1, -1).reshape(
-                -1, key.shape[1], key.shape[2], key.shape[3]
-            )
-            value = value[:, None].expand(-1, dup, -1, -1, -1).reshape(
-                -1, value.shape[1], value.shape[2], value.shape[3]
-            )
-            out.append((key, value))
-        return out

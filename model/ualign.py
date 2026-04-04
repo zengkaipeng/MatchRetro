@@ -2,7 +2,12 @@ from typing import Optional
 
 import torch
 
-from .decoder import CachedTransformerDecoder, CachedTransformerDecoderLayer
+from .decoder import (
+    CachedTransformerDecoder,
+    CachedTransformerDecoderLayer,
+    repeat_kv_cache,
+    select_kv_cache,
+)
 from .encoder import GATBase, GTS
 from .shared_layers import PositionalEncoding
 from utils.tensor_utils import (
@@ -166,7 +171,7 @@ class UAlign(torch.nn.Module):
             alive = next_alive
             keep_alive = pred != end_idx
             if torch.any(keep_alive).item():
-                alive_cache = self.decoder.cache_index(
+                alive_cache = select_kv_cache(
                     alive_cache, torch.where(keep_alive)[0]
                 )
             else:
@@ -267,7 +272,7 @@ class UAlign(torch.nn.Module):
             log_cand.append(log_alive.reshape(-1))
             close_cand.append(n_close_alive.reshape(-1))
             alive_cand.append(alive_alive.reshape(-1))
-            expanded_cache = self.decoder.cache_expand(alive_cache, dup)
+            expanded_cache = repeat_kv_cache(alive_cache, dup)
             cache_ref.append(
                 torch.arange(
                     0, alive_alive.numel(), dtype=torch.long, device=device
@@ -307,9 +312,7 @@ class UAlign(torch.nn.Module):
                     raise RuntimeError(
                         "Invalid cache reference found for alive beam candidate."
                     )
-                alive_cache = self.decoder.cache_index(
-                    expanded_cache, alive_cache_idx
-                )
+                alive_cache = select_kv_cache(expanded_cache, alive_cache_idx)
             else:
                 alive_cache = [None for _ in self.decoder.layers]
 

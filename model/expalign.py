@@ -2,7 +2,12 @@ from typing import Optional
 
 import torch
 
-from .decoder import RoPETransformerDecoder, RoPETransformerDecoderLayer
+from .decoder import (
+    RoPETransformerDecoder,
+    RoPETransformerDecoderLayer,
+    repeat_kv_cache,
+    select_kv_cache,
+)
 from .encoder import GATBase, GTS
 from .shared_layers import PositionalEncoding
 from utils.tensor_utils import (
@@ -537,7 +542,7 @@ class ExpAlign(torch.nn.Module):
             cls_need = torch.logical_and(atom_cand, has_eq)
             cls_row, cls_col = torch.where(cls_need)
             if cls_row.numel() > 0:
-                cls_cache = self.decoder.cache_index(alive_cache, cls_row)
+                cls_cache = select_kv_cache(alive_cache, cls_row)
                 cls_token = vocab_ids[cls_col].unsqueeze(-1)
                 cls_query = self.word_emb(cls_token)
                 cls_out, _ = self.decoder.forward_kv_cache(
@@ -632,7 +637,7 @@ class ExpAlign(torch.nn.Module):
             if torch.any(survive_in_alive).item():
                 keep_local = torch.where(survive_in_alive)[0]
                 keep_global = alive_idx[keep_local]
-                keep_cache = self.decoder.cache_index(alive_cache, keep_local)
+                keep_cache = select_kv_cache(alive_cache, keep_local)
                 keep_tok = new_tokens[keep_global].unsqueeze(-1)
                 keep_pos = new_pos[keep_global].unsqueeze(-1)
                 keep_tok_emb = self.word_emb(keep_tok)
@@ -748,7 +753,7 @@ class ExpAlign(torch.nn.Module):
                     keep_alive = valid[old_alive]
                     if torch.any(keep_alive).item():
                         alive_hidden = alive_hidden[keep_alive]
-                        alive_cache = self.decoder.cache_index(
+                        alive_cache = select_kv_cache(
                             alive_cache, torch.where(keep_alive)[0]
                         )
                     else:
@@ -857,7 +862,7 @@ class ExpAlign(torch.nn.Module):
             close_tok = close_tok.reshape(-1)
             occ_tok = occ_tok.reshape(-1, occ_tok.shape[-1])
             tok_ref = torch.arange(res_tok.shape[0], device=device)
-            tok_cache = self.decoder.cache_expand(alive_cache, dup)
+            tok_cache = repeat_kv_cache(alive_cache, dup)
 
             last_token = res_tok[:, -1]
             atom_sym_idx = self._get_last_atom_sym_idx(
@@ -913,7 +918,7 @@ class ExpAlign(torch.nn.Module):
                     close_rem = close_tok[rem_rows]
                     occ_rem = occ_tok[rem_rows]
                     eq_rem = eq_mask[can_match]
-                    cache_rem = self.decoder.cache_index(tok_cache, rem_rows)
+                    cache_rem = select_kv_cache(tok_cache, rem_rows)
                     cls_query = self.word_emb(res_rem[:, -1:])
                     cls_out, _ = self.decoder.forward_kv_cache(
                         tgt=cls_query,
@@ -1062,7 +1067,7 @@ class ExpAlign(torch.nn.Module):
                     raise RuntimeError(
                         "Invalid cache reference found for alive beam candidate."
                     )
-                base_cache = self.decoder.cache_index(tok_cache, ref_alive)
+                base_cache = select_kv_cache(tok_cache, ref_alive)
                 tok_alive = res[alive, -1:]
                 pos_alive_last = token_pos[alive, -1:]
                 tok_emb = self.word_emb(tok_alive)
