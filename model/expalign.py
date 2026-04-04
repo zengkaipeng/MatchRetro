@@ -632,6 +632,7 @@ class ExpAlign(torch.nn.Module):
         padding_idx,
         end_idx,
         beam=10,
+        beam_token=None,
         beam_match=5,
         max_len=400,
         left_parenthesis_idx=-1,
@@ -665,6 +666,12 @@ class ExpAlign(torch.nn.Module):
                 f"{tuple(memory_symbol_idx.shape)} vs"
                 f" {tuple(memory_padding.shape)}"
             )
+        if beam_token is None:
+            beam_token = beam
+        if beam_token <= 0:
+            raise ValueError(f"beam_token should be positive, got {beam_token}")
+        if beam_match <= 0:
+            raise ValueError(f"beam_match should be positive, got {beam_match}")
 
         belong = torch.arange(bs, device=device)
         log_logits = torch.zeros(bs, device=device)
@@ -748,7 +755,7 @@ class ExpAlign(torch.nn.Module):
                 ),
             )
             token_logp = torch.log_softmax(token_logits, dim=-1)
-            dup = min(token_logp.shape[-1], beam)
+            dup = min(token_logp.shape[-1], beam_token)
             top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
 
             res_tok = res_alive[:, None].repeat(1, dup, 1)
@@ -894,7 +901,7 @@ class ExpAlign(torch.nn.Module):
                             torch.logical_not(eq_mt), float("-inf")
                         )
                         match_logp = torch.log_softmax(masked_match, dim=-1)
-                        mdup = min(masked_match.shape[-1], beam_match)
+                        mdup = min(masked_match.shape[-1], min(beam_match, beam))
                         mtop = torch.topk(
                             match_logp, k=mdup, dim=-1, largest=True
                         )
