@@ -241,7 +241,7 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
             q=q,
             k=k_new,
             seq_len=1,
-            sep_idx=1,
+            sep_idx=0,
             start_idx=step_idx,
         )
 
