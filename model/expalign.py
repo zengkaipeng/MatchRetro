@@ -411,7 +411,16 @@ class ExpAlign(torch.nn.Module):
         occupied = torch.zeros(
             (bs, memory.shape[1]), dtype=torch.bool, device=device
         )
-        cls_res = (token_pos == -2).long()
+        vocab_size = self.word_emb.num_embeddings
+        vocab_ids = torch.arange(vocab_size, device=device, dtype=torch.long)
+        vocab_atom_idx = tokenizer.find_atom_sym_from_token_id_1d(
+            vocab_ids.tolist()
+        )
+        vocab_atom_idx = torch.LongTensor(vocab_atom_idx).to(device)
+        if vocab_atom_idx.shape[0] != vocab_size:
+            raise RuntimeError(
+                "tokenizer atom-symbol mapping size mismatch with vocabulary"
+            )
 
         for _ in range(max_len):
             neg_inf_mask = torch.logical_and(
@@ -429,131 +438,152 @@ class ExpAlign(torch.nn.Module):
             new_tokens = torch.full(
                 (bs,), padding_idx, dtype=torch.long, device=device
             )
-            alive_mask = alive.clone()
-            res_alive = res[alive_mask]
-            pos_alive = token_pos[alive_mask]
+            new_pos = torch.ones((bs,), dtype=torch.long, device=device) * -1
+            alive_mask = alive
+            alive_idx = torch.where(alive_mask)[0]
+            res_alive = res[alive_idx]
+            pos_alive = token_pos[alive_idx]
+            n_alive = res_alive.shape[0]
+
             token_logits = self.decode_token_a_step(
-                memory=memory[alive_mask],
+                memory=memory[alive_idx],
                 tgt=res_alive,
                 token_pos=pos_alive,
-                memory_padding=memory_padding[alive_mask],
+                memory_padding=memory_padding[alive_idx],
                 tgt_mask=generate_square_subsequent_mask(
                     res_alive.shape[1], device
                 ),
             )
             token_logp = torch.log_softmax(token_logits, dim=-1)
-            pred = torch.argmax(token_logp, dim=-1)
-            pred_log = token_logp[
-                torch.arange(pred.shape[0], device=device), pred
+            step_scores = token_logp.clone()
+            cand_pos = torch.ones(
+                (n_alive, vocab_size), dtype=torch.long, device=device
+            ) * -1
+
+            atom_idx = vocab_atom_idx.unsqueeze(0).expand(n_alive, -1)
+            atom_cand = atom_idx != 0
+
+            mem_sym = memory_symbol_idx[alive_idx]
+            mem_pad = memory_padding[alive_idx]
+            occ_alive = occupied[alive_idx]
+            eq_mask = atom_idx.unsqueeze(-1) == mem_sym.unsqueeze(1)
+            eq_mask = torch.logical_and(eq_mask, atom_idx.unsqueeze(-1) != 0)
+            eq_mask = torch.logical_and(eq_mask, mem_sym.unsqueeze(1) != 0)
+            eq_mask = torch.logical_and(
+                eq_mask,
+                torch.logical_not(mem_pad).unsqueeze(1)
+            )
+            eq_mask = torch.logical_and(
+                eq_mask,
+                torch.logical_not(occ_alive).unsqueeze(1)
+            )
+            has_eq = torch.any(eq_mask, dim=-1)
+            no_valid_eq = torch.logical_and(atom_cand, torch.logical_not(has_eq))
+            cand_pos[no_valid_eq] = -2
+
+            cls_need = torch.logical_and(atom_cand, has_eq)
+            cls_row, cls_col = torch.where(cls_need)
+            if cls_row.numel() > 0:
+                cls_tgt = torch.cat(
+                    [
+                        res_alive[cls_row],
+                        vocab_ids[cls_col].unsqueeze(-1),
+                    ],
+                    dim=-1,
+                )
+                cls_pos_prefix = pos_alive[cls_row]
+                cls_logits = self.decode_cls_a_step(
+                    memory=memory[alive_idx[cls_row]],
+                    tgt=cls_tgt,
+                    token_pos=cls_pos_prefix,
+                    memory_padding=memory_padding[alive_idx[cls_row]],
+                    tgt_mask=generate_square_subsequent_mask(
+                        cls_tgt.shape[1], device
+                    ),
+                )
+                cls_prob = torch.softmax(cls_logits, dim=-1)
+                cls_no_match = cls_prob[:, 1] > 0.5
+
+                not_match_row = cls_row[cls_no_match]
+                not_match_col = cls_col[cls_no_match]
+                if not_match_row.numel() > 0:
+                    cand_pos[not_match_row, not_match_col] = -2
+                    step_scores[not_match_row, not_match_col] = (
+                        step_scores[not_match_row, not_match_col]
+                        + torch.log(cls_prob[cls_no_match, 1].clamp_min(1e-12))
+                    )
+
+                match_mask = torch.logical_not(cls_no_match)
+                match_row = cls_row[match_mask]
+                match_col = cls_col[match_mask]
+                if match_row.numel() > 0:
+                    match_tgt = torch.cat(
+                        [
+                            res_alive[match_row],
+                            vocab_ids[match_col].unsqueeze(-1),
+                        ],
+                        dim=-1,
+                    )
+                    match_pos_prefix = pos_alive[match_row]
+                    match_logits = self.decode_match_a_step(
+                        memory=memory[alive_idx[match_row]],
+                        tgt=match_tgt,
+                        token_pos=match_pos_prefix,
+                        memory_padding=memory_padding[alive_idx[match_row]],
+                        tgt_mask=generate_square_subsequent_mask(
+                            match_tgt.shape[1], device
+                        ),
+                    )
+                    eq_match = eq_mask[match_row, match_col]
+                    if torch.any(torch.logical_not(torch.any(eq_match, dim=-1))):
+                        raise RuntimeError(
+                            "decode_seq match stage got candidate with "
+                            "no valid eq_match after cls filter."
+                        )
+                    masked_match_logits = match_logits.masked_fill(
+                        torch.logical_not(eq_match), float("-inf")
+                    )
+                    match_logp = torch.log_softmax(masked_match_logits, dim=-1)
+                    match_pred = torch.argmax(masked_match_logits, dim=-1)
+                    cand_pos[match_row, match_col] = match_pred
+                    step_scores[match_row, match_col] = (
+                        step_scores[match_row, match_col]
+                        + torch.log(
+                            cls_prob[match_mask, 0].clamp_min(1e-12)
+                        )
+                        + match_logp[
+                            torch.arange(
+                                match_pred.shape[0], device=device
+                            ),
+                            match_pred,
+                        ]
+                    )
+
+            best_col = torch.argmax(step_scores, dim=-1)
+            best_token = vocab_ids[best_col]
+            best_score = step_scores[
+                torch.arange(n_alive, device=device), best_col
             ]
-            new_tokens[alive_mask] = pred
-            log_logits[alive_mask] = log_logits[alive_mask] + pred_log
+            best_pos = cand_pos[
+                torch.arange(n_alive, device=device), best_col
+            ]
+
+            new_tokens[alive_idx] = best_token
+            new_pos[alive_idx] = best_pos
+            log_logits[alive_idx] = log_logits[alive_idx] + best_score
 
             res = torch.cat([res, new_tokens.unsqueeze(-1)], dim=-1)
             token_pos = torch.cat(
                 [
-                    token_pos,
-                    torch.ones((bs, 1), dtype=torch.long, device=device) * -1,
-                ],
-                dim=-1,
-            )
-            cls_res = torch.cat(
-                [
-                    cls_res,
-                    torch.zeros((bs, 1), dtype=torch.long, device=device)
+                    token_pos, new_pos.unsqueeze(-1),
                 ],
                 dim=-1,
             )
 
             alive = torch.logical_and(alive, new_tokens != end_idx)
-            atom_cand = alive.clone()
-            if not torch.any(atom_cand).item():
-                continue
-
-            atom_idx = self._get_last_atom_sym_idx(
-                tokenizer, new_tokens, device=device
-            )
-            atom_cand = torch.logical_and(atom_cand, atom_idx != 0)
-            if not torch.any(atom_cand).item():
-                continue
-
-            eq_mask = self._build_eq_mask(
-                atom_idx[atom_cand],
-                atom_cand,
-                memory_symbol_idx,
-                memory_padding,
-                occupied[atom_cand],
-            )
-            can_match = torch.any(eq_mask, dim=-1)
-
-            no_match_mask = torch.zeros_like(atom_cand)
-            no_match_mask[atom_cand] = torch.logical_not(can_match)
-            token_pos[no_match_mask, -1] = -2
-            cls_res[no_match_mask, -1] = 1
-
-            remain_mask = torch.zeros_like(atom_cand)
-            remain_mask[atom_cand] = can_match
-            if not torch.any(remain_mask).item():
-                continue
-
-            cls_logits = self.decode_cls_a_step(
-                memory=memory[remain_mask],
-                tgt=res[remain_mask],
-                token_pos=token_pos[remain_mask, :-1],
-                memory_padding=memory_padding[remain_mask],
-                tgt_mask=generate_square_subsequent_mask(
-                    res[remain_mask].shape[1], device
-                ),
-            )
-            cls_logp = torch.log_softmax(cls_logits, dim=-1)
-            cls_pred = torch.argmax(cls_logits, dim=-1)
-            cls_pred_log = cls_logp[
-                torch.arange(cls_pred.shape[0], device=device),
-                cls_pred
-            ]
-            cls_neg2 = cls_pred == 1
-            neg2_mask = torch.zeros_like(remain_mask)
-            neg2_mask[remain_mask] = cls_neg2
-            token_pos[neg2_mask, -1] = -2
-            cls_res[remain_mask, -1] = cls_pred.long()
-
-            log_logits[remain_mask] = log_logits[remain_mask] + cls_pred_log
-
-            match_mask = torch.zeros_like(remain_mask)
-            match_mask[remain_mask] = torch.logical_not(cls_neg2)
-            if not torch.any(match_mask).item():
-                continue
-
-            match_logits = self.decode_match_a_step(
-                memory=memory[match_mask],
-                tgt=res[match_mask],
-                token_pos=token_pos[match_mask, :-1],
-                memory_padding=memory_padding[match_mask],
-                tgt_mask=generate_square_subsequent_mask(
-                    res[match_mask].shape[1], device
-                ),
-            )
-
-            eq_match = eq_mask[can_match][torch.logical_not(cls_neg2)]
-            if torch.any(~(torch.any(eq_match, dim=-1))).item():
-                raise RuntimeError(
-                    "decode_seq match stage got candidate with "
-                    "no valid eq_match after can_match filter."
-                )
-
-            masked_match = match_logits.masked_fill(
-                torch.logical_not(eq_match), float("-inf")
-            )
-            match_logp = torch.log_softmax(masked_match, dim=-1)
-            match_pred = torch.argmax(masked_match, dim=-1)
-            match_pred_log = match_logp[
-                torch.arange(match_pred.shape[0], device=device),
-                match_pred,
-            ]
-            token_pos[match_mask, -1] = match_pred
-            occupied[match_mask, match_pred] = True
-
-            log_logits[match_mask] = log_logits[match_mask] + match_pred_log
+            matched = new_pos >= 0
+            if torch.any(matched).item():
+                occupied[matched, new_pos[matched]] = True
 
         return res, log_logits, token_pos
 

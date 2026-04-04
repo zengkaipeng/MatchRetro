@@ -42,6 +42,27 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
         self.in_proj = torch.nn.Linear(embed_dim, 3 * embed_dim, bias=bias)
         self.out_proj = torch.nn.Linear(embed_dim, embed_dim, bias=bias)
 
+    @staticmethod
+    def _split_heads(x: torch.Tensor, num_heads: int):
+        bs, seq_len, dim = x.shape
+        head_dim = dim // num_heads
+        x = x.view(bs, seq_len, num_heads, head_dim)
+        return x.permute(0, 2, 1, 3).contiguous()
+
+    @staticmethod
+    def _merge_heads(x: torch.Tensor):
+        bs, heads, seq_len, head_dim = x.shape
+        x = x.permute(0, 2, 1, 3).contiguous()
+        return x.view(bs, seq_len, heads * head_dim)
+
+    @staticmethod
+    def _to_batch_first(x: torch.Tensor, batch_first: bool):
+        return x if batch_first else x.transpose(0, 1).contiguous()
+
+    @staticmethod
+    def _from_batch_first(x: torch.Tensor, batch_first: bool):
+        return x if batch_first else x.transpose(0, 1).contiguous()
+
     def _build_rope_freqs(
         self, seq_len: int, device: torch.device, dtype: torch.dtype
     ):
@@ -146,9 +167,9 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
         qkv = self.in_proj(x_b)
         q, k, v = torch.chunk(qkv, 3, dim=-1)
 
-        q = q.view(bs, tgt_len, self.num_heads, self.head_dim).transpose(1, 2)
-        k = k.view(bs, tgt_len, self.num_heads, self.head_dim).transpose(1, 2)
-        v = v.view(bs, tgt_len, self.num_heads, self.head_dim).transpose(1, 2)
+        q = self._split_heads(q, self.num_heads)
+        k = self._split_heads(k, self.num_heads)
+        v = self._split_heads(v, self.num_heads)
 
         q, k = self._rotate_qk(
             q, k, tgt_len, sep_idx=sep_idx, start_idx=start_idx
@@ -184,11 +205,73 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
         attn = torch.softmax(attn, dim=-1)
         attn = self.dropout(attn)
         out = torch.matmul(attn, v)
-        out = out.transpose(1, 2).contiguous().view(bs, tgt_len, self.embed_dim)
+        out = self._merge_heads(out)
         out = self.out_proj(out)
         if self.batch_first:
             return out
         return out.transpose(0, 1)
+
+    def forward_kv_cache(
+        self,
+        x: torch.Tensor,
+        kv_cache=None,
+        key_padding_mask: Optional[torch.Tensor] = None,
+        step_idx: Optional[int] = None,
+    ):
+        x_b = self._to_batch_first(x, self.batch_first)
+        if x_b.shape[1] != 1:
+            raise ValueError(
+                "forward_kv_cache expects one-step input, got "
+                f"{tuple(x.shape)}"
+            )
+
+        qkv = self.in_proj(x_b)
+        q, k_new, v_new = torch.chunk(qkv, 3, dim=-1)
+        q = self._split_heads(q, self.num_heads)
+        k_new = self._split_heads(k_new, self.num_heads)
+        v_new = self._split_heads(v_new, self.num_heads)
+
+        if step_idx is None:
+            prev_len = 0 if kv_cache is None else kv_cache[0].shape[2]
+            step_idx = prev_len
+        if step_idx < 0:
+            raise ValueError(f"step_idx must be >= 0, got {step_idx}")
+
+        q, k_new = self._rotate_qk(
+            q=q,
+            k=k_new,
+            seq_len=1,
+            sep_idx=1,
+            start_idx=step_idx,
+        )
+
+        if kv_cache is None:
+            k_all, v_all = k_new, v_new
+        else:
+            k_all = torch.cat([kv_cache[0], k_new], dim=2)
+            v_all = torch.cat([kv_cache[1], v_new], dim=2)
+
+        attn = torch.matmul(q, k_all.transpose(-2, -1)) / math.sqrt(self.head_dim)
+        src_len = attn.shape[-1]
+
+        if key_padding_mask is not None:
+            if key_padding_mask.shape != (x_b.shape[0], src_len):
+                raise ValueError(
+                    "key_padding_mask shape must be [bs, S], got "
+                    f"{tuple(key_padding_mask.shape)} expected "
+                    f"({x_b.shape[0]}, {src_len})"
+                )
+            attn = attn.masked_fill(
+                key_padding_mask[:, None, None, :], float("-inf")
+            )
+
+        attn = torch.softmax(attn, dim=-1)
+        attn = self.dropout(attn)
+        out = torch.matmul(attn, v_all)
+        out = self._merge_heads(out)
+        out = self.out_proj(out)
+        out = self._from_batch_first(out, self.batch_first)
+        return out, (k_all, v_all)
 
 
 class RoPETransformerDecoderLayer(torch.nn.Module):
@@ -240,6 +323,87 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
         else:
             raise ValueError(f"Unsupported activation '{activation}'")
 
+    @staticmethod
+    def _to_batch_first(x: torch.Tensor, batch_first: bool):
+        return x if batch_first else x.transpose(0, 1).contiguous()
+
+    @staticmethod
+    def _from_batch_first(x: torch.Tensor, batch_first: bool):
+        return x if batch_first else x.transpose(0, 1).contiguous()
+
+    @staticmethod
+    def _split_heads(x: torch.Tensor, num_heads: int):
+        bs, seq_len, dim = x.shape
+        head_dim = dim // num_heads
+        x = x.view(bs, seq_len, num_heads, head_dim)
+        return x.permute(0, 2, 1, 3).contiguous()
+
+    @staticmethod
+    def _merge_heads(x: torch.Tensor):
+        bs, heads, seq_len, head_dim = x.shape
+        x = x.permute(0, 2, 1, 3).contiguous()
+        return x.view(bs, seq_len, heads * head_dim)
+
+    @staticmethod
+    def _project_q_only(mha, query: torch.Tensor):
+        dim = mha.embed_dim
+        wq = mha.in_proj_weight[:dim]
+        bq = None if mha.in_proj_bias is None else mha.in_proj_bias[:dim]
+        q = F.linear(query, wq, bq)
+        return RoPETransformerDecoderLayer._split_heads(q, mha.num_heads)
+
+    @staticmethod
+    def _project_memory_kv(mha, memory: torch.Tensor):
+        dim = mha.embed_dim
+        wk = mha.in_proj_weight[dim: 2 * dim]
+        wv = mha.in_proj_weight[2 * dim:]
+        if mha.in_proj_bias is None:
+            bk = bv = None
+        else:
+            bk = mha.in_proj_bias[dim: 2 * dim]
+            bv = mha.in_proj_bias[2 * dim:]
+        k = F.linear(memory, wk, bk)
+        v = F.linear(memory, wv, bv)
+        k = RoPETransformerDecoderLayer._split_heads(k, mha.num_heads)
+        v = RoPETransformerDecoderLayer._split_heads(v, mha.num_heads)
+        return k, v
+
+    @staticmethod
+    def _mha_with_static_kv(
+        mha,
+        query: torch.Tensor,
+        static_k: torch.Tensor,
+        static_v: torch.Tensor,
+        key_padding_mask: Optional[torch.Tensor] = None,
+    ):
+        if mha.add_zero_attn or mha.bias_k is not None or mha.bias_v is not None:
+            raise NotImplementedError(
+                "KV-cache path does not support add_zero_attn/bias_k/bias_v."
+            )
+        q = RoPETransformerDecoderLayer._project_q_only(mha, query)
+        bs = query.shape[0]
+        src_len = static_k.shape[2]
+
+        attn_mask = None
+        if key_padding_mask is not None:
+            attn_mask = torch.zeros(
+                (bs, 1, 1, src_len), dtype=q.dtype, device=q.device
+            )
+            attn_mask = attn_mask.masked_fill(
+                key_padding_mask[:, None, None, :], float("-inf")
+            )
+
+        out = F.scaled_dot_product_attention(
+            q,
+            static_k,
+            static_v,
+            attn_mask=attn_mask,
+            dropout_p=0.0,
+            is_causal=False,
+        )
+        out = RoPETransformerDecoderLayer._merge_heads(out)
+        return mha.out_proj(out)
+
     def _sa_block(
         self,
         x: torch.Tensor,
@@ -277,6 +441,10 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
     def _ff_block(self, x: torch.Tensor) -> torch.Tensor:
         x = self.linear2(self.dropout(self.activation(self.linear1(x))))
         return self.dropout3(x)
+
+    def project_memory_kv_cache(self, memory: torch.Tensor):
+        memory_bf = self._to_batch_first(memory, self.batch_first)
+        return self._project_memory_kv(self.multihead_attn, memory_bf)
 
     def forward(
         self,
@@ -318,6 +486,65 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
             x = self.norm3(x + self._ff_block(x))
         return x
 
+    def forward_kv_cache(
+        self,
+        tgt: torch.Tensor,
+        self_cache,
+        memory_k: torch.Tensor,
+        memory_v: torch.Tensor,
+        memory_key_padding_mask: Optional[torch.Tensor] = None,
+        step_idx: Optional[int] = None,
+    ):
+        x = self._to_batch_first(tgt, self.batch_first)
+        if x.shape[1] != 1:
+            raise ValueError(
+                f"forward_kv_cache expects one-step input, got {tuple(tgt.shape)}"
+            )
+
+        if self.norm_first:
+            x1 = self.norm1(x)
+            sa_in = self._from_batch_first(x1, self.batch_first)
+            sa_out, self_cache_out = self.self_attn.forward_kv_cache(
+                sa_in,
+                kv_cache=self_cache,
+                key_padding_mask=None,
+                step_idx=step_idx,
+            )
+            sa_out = self._to_batch_first(sa_out, self.batch_first)
+            x = x + self.dropout1(sa_out)
+            x2 = self.norm2(x)
+            ca_out = self._mha_with_static_kv(
+                self.multihead_attn,
+                query=x2,
+                static_k=memory_k,
+                static_v=memory_v,
+                key_padding_mask=memory_key_padding_mask,
+            )
+            x = x + self.dropout2(ca_out)
+            x = x + self._ff_block(self.norm3(x))
+        else:
+            sa_in = self._from_batch_first(x, self.batch_first)
+            sa_out, self_cache_out = self.self_attn.forward_kv_cache(
+                sa_in,
+                kv_cache=self_cache,
+                key_padding_mask=None,
+                step_idx=step_idx,
+            )
+            sa_out = self._to_batch_first(sa_out, self.batch_first)
+            x = self.norm1(x + self.dropout1(sa_out))
+            ca_out = self._mha_with_static_kv(
+                self.multihead_attn,
+                query=x,
+                static_k=memory_k,
+                static_v=memory_v,
+                key_padding_mask=memory_key_padding_mask,
+            )
+            x = self.norm2(x + self.dropout2(ca_out))
+            x = self.norm3(x + self._ff_block(x))
+
+        x = self._from_batch_first(x, self.batch_first)
+        return x, self_cache_out
+
 
 class RoPETransformerDecoder(torch.nn.Module):
     def __init__(
@@ -358,6 +585,76 @@ class RoPETransformerDecoder(torch.nn.Module):
         if self.norm is not None:
             output = self.norm(output)
         return output
+
+    def build_memory_cache(self, memory: torch.Tensor):
+        cache = []
+        for layer in self.layers:
+            cache.append(layer.project_memory_kv_cache(memory))
+        return cache
+
+    def forward_kv_cache(
+        self,
+        tgt: torch.Tensor,
+        self_cache,
+        memory_cache,
+        memory_key_padding_mask: Optional[torch.Tensor] = None,
+        memory_select_idx: Optional[torch.Tensor] = None,
+        step_idx: Optional[int] = None,
+    ):
+        output = tgt
+        new_cache = []
+        for layer_idx, layer in enumerate(self.layers):
+            mem_k, mem_v = memory_cache[layer_idx]
+            if memory_select_idx is not None:
+                mem_k = mem_k[memory_select_idx]
+                mem_v = mem_v[memory_select_idx]
+                mem_pad = (
+                    memory_key_padding_mask[memory_select_idx]
+                    if memory_key_padding_mask is not None else None
+                )
+            else:
+                mem_pad = memory_key_padding_mask
+
+            output, layer_cache = layer.forward_kv_cache(
+                tgt=output,
+                self_cache=self_cache[layer_idx],
+                memory_k=mem_k,
+                memory_v=mem_v,
+                memory_key_padding_mask=mem_pad,
+                step_idx=step_idx,
+            )
+            new_cache.append(layer_cache)
+
+        if self.norm is not None:
+            output = self.norm(output)
+        return output, new_cache
+
+    @staticmethod
+    def cache_index(cache, index):
+        out = []
+        for layer_cache in cache:
+            if layer_cache is None:
+                out.append(None)
+            else:
+                out.append((layer_cache[0][index], layer_cache[1][index]))
+        return out
+
+    @staticmethod
+    def cache_expand(cache, dup):
+        out = []
+        for layer_cache in cache:
+            if layer_cache is None:
+                out.append(None)
+                continue
+            key, value = layer_cache
+            key = key[:, None].expand(-1, dup, -1, -1, -1).reshape(
+                -1, key.shape[1], key.shape[2], key.shape[3]
+            )
+            value = value[:, None].expand(-1, dup, -1, -1, -1).reshape(
+                -1, value.shape[1], value.shape[2], value.shape[3]
+            )
+            out.append((key, value))
+        return out
 
 
 __all__ = [
