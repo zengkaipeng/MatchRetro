@@ -7,7 +7,6 @@ import time
 import pandas
 import torch
 import torch.distributed as torch_dist
-import torch.multiprocessing as torch_mp
 from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
@@ -15,14 +14,25 @@ from torch.utils.data.distributed import DistributedSampler
 from model.ualign import UAlign
 from utils.Dataset import RetroDataset2D, col_fn_retro
 from utils.data_utils import (
-    should_early_stop_by_best_epoch, fix_seed, load_tokenizer_from_json
+    fix_seed,
+    load_tokenizer_from_json,
+    should_early_stop_by_best_epoch,
+)
+from utils.distributed_utils import (
+    cleanup_distributed,
+    init_distributed_from_env,
+    resolve_shared_run_name,
 )
 from utils.tokenlizer import DEFAULT_SP
 from utils.training import eval_g2s_ddp, train_g2s_ddp
 
 
-def create_log_model(args, model_type=None):
-    ts_x = args.log_name if args.log_name != "" else str(time.time())
+def create_log_model(args, model_type=None, run_name=None):
+    ts_x = (
+        run_name
+        if run_name is not None
+        else (args.log_name if args.log_name != "" else str(time.time()))
+    )
     if model_type is not None:
         detail_log_folder = os.path.join(args.base_log, model_type, ts_x)
     else:
@@ -43,183 +53,187 @@ def _read_rxn_class(df):
     return df["class"].astype(int).tolist()
 
 
-def main_worker(worker_idx, args, tokenizer, model_arch, log_dir, model_dir):
-    print(f"[INFO] Process {worker_idx} start")
-    torch_dist.init_process_group(
-        backend="nccl",
-        init_method=f"tcp://127.0.0.1:{args.port}",
-        world_size=args.num_gpus,
-        rank=worker_idx,
-    )
+def main_worker(args, tokenizer, model_arch):
+    print("[INFO] Starting torchrun worker")
+    device, verbose = init_distributed_from_env(args)
+    worker_idx = args.local_rank
 
-    device = torch.device(f"cuda:{worker_idx}")
-    verbose = worker_idx == 0
-
-    train_df = _read_split(args.data_path, "train")
-    val_df = _read_split(args.data_path, "val")
-    test_df = _read_split(args.data_path, "test")
-
-    use_rxn_class = model_arch.get("n_class", None) is not None
-    if use_rxn_class and "class" not in train_df.columns:
-        raise ValueError("model_arch uses n_class but dataset has no 'class' column")
-
-    train_set = RetroDataset2D(
-        rxns=train_df["reactants>reagents>production"].tolist(),
-        rxn_class=_read_rxn_class(train_df) if use_rxn_class else None,
-        aug_prob=args.smiles_aug_prob,
-    )
-    val_set = RetroDataset2D(
-        rxns=val_df["reactants>reagents>production"].tolist(),
-        rxn_class=_read_rxn_class(val_df) if use_rxn_class else None,
-        aug_prob=0,
-    )
-    test_set = RetroDataset2D(
-        rxns=test_df["reactants>reagents>production"].tolist(),
-        rxn_class=_read_rxn_class(test_df) if use_rxn_class else None,
-        aug_prob=0,
-    )
-
-    train_sampler = DistributedSampler(train_set, shuffle=True)
-    val_sampler = DistributedSampler(val_set, shuffle=False)
-    test_sampler = DistributedSampler(test_set, shuffle=False)
-
-    train_loader = DataLoader(
-        train_set,
-        collate_fn=col_fn_retro,
-        batch_size=args.bs,
-        shuffle=False,
-        pin_memory=True,
-        sampler=train_sampler,
-        num_workers=args.num_workers,
-    )
-    valid_loader = DataLoader(
-        val_set,
-        collate_fn=col_fn_retro,
-        batch_size=args.bs,
-        shuffle=False,
-        pin_memory=True,
-        sampler=val_sampler,
-        num_workers=args.num_workers,
-    )
-    test_loader = DataLoader(
-        test_set,
-        collate_fn=col_fn_retro,
-        batch_size=args.bs,
-        shuffle=False,
-        pin_memory=True,
-        sampler=test_sampler,
-        num_workers=args.num_workers,
-    )
-
-    model = UAlign(**model_arch).to(device)
-    if args.checkpoint != "":
-        weight = torch.load(args.checkpoint, map_location=device)
-        model.load_state_dict(weight, strict=args.strict_load)
-
-    model = torch.nn.parallel.DistributedDataParallel(
-        model, device_ids=[worker_idx], output_device=worker_idx
-    )
-
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-    lr_scher = ExponentialLR(optimizer, args.lrgamma)
-    best_cov, best_ep = None, None
-    metric_best_val = {"trans_acc": -1.0, "token_acc": -1.0}
-    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
-
-    log_info = {
-        "args": args.__dict__,
-        "model_arch": model_arch,
-        "train_loss": [],
-        "valid_metric": [],
-        "test_metric": [],
-    }
-
-    if verbose:
-        with open(log_dir, "w") as fout:
-            json.dump(log_info, fout, indent=4)
-
-    for ep in range(args.epoch):
-        if verbose:
-            print(f"[INFO] traing at epoch {ep + 1}")
-        train_sampler.set_epoch(ep)
-
-        loss = train_g2s_ddp(
-            loader=train_loader,
-            model=model,
-            optimizer=optimizer,
-            device=device,
-            tokenizer=tokenizer,
-            pad_token="<PAD>",
-            unk="<UNK>",
-            warmup=(ep < args.warmup),
-            verbose=verbose,
-            grad_accum_steps=args.grad_accum_steps,
-        )
-        valid_results = eval_g2s_ddp(
-            loader=valid_loader,
-            model=model,
-            device=device,
-            tokenizer=tokenizer,
-            pad_token="<PAD>",
-            end_token="<END>",
-            unk_token="<UNK>",
-            verbose=verbose,
-        )
-        test_results = eval_g2s_ddp(
-            loader=test_loader,
-            model=model,
-            device=device,
-            tokenizer=tokenizer,
-            pad_token="<PAD>",
-            end_token="<END>",
-            unk_token="<UNK>",
-            verbose=verbose,
+    try:
+        run_name = resolve_shared_run_name(args.log_name)
+        log_dir, model_dir, token_dir = create_log_model(
+            args, model_arch.get("model", None), run_name
         )
 
-        torch_dist.barrier()
-        loss.all_reduct(device)
-        valid_results.all_reduct(device)
-        test_results.all_reduct(device)
+        train_df = _read_split(args.data_path, "train")
+        val_df = _read_split(args.data_path, "val")
+        test_df = _read_split(args.data_path, "test")
 
-        log_info["train_loss"].append(loss.get_all_value_dict())
-        log_info["valid_metric"].append(valid_results.get_all_value_dict())
-        log_info["test_metric"].append(test_results.get_all_value_dict())
+        use_rxn_class = model_arch.get("n_class", None) is not None
+        if use_rxn_class and "class" not in train_df.columns:
+            raise ValueError("model_arch uses n_class but dataset has no 'class' column")
 
-        if ep >= args.warmup:
-            lr_scher.step()
-            if verbose:
-                print("[INFO] last_lr:", lr_scher.get_last_lr())
+        train_set = RetroDataset2D(
+            rxns=train_df["reactants>reagents>production"].tolist(),
+            rxn_class=_read_rxn_class(train_df) if use_rxn_class else None,
+            aug_prob=args.smiles_aug_prob,
+        )
+        val_set = RetroDataset2D(
+            rxns=val_df["reactants>reagents>production"].tolist(),
+            rxn_class=_read_rxn_class(val_df) if use_rxn_class else None,
+            aug_prob=0,
+        )
+        test_set = RetroDataset2D(
+            rxns=test_df["reactants>reagents>production"].tolist(),
+            rxn_class=_read_rxn_class(test_df) if use_rxn_class else None,
+            aug_prob=0,
+        )
+
+        train_sampler = DistributedSampler(train_set, shuffle=True)
+        val_sampler = DistributedSampler(val_set, shuffle=False)
+        test_sampler = DistributedSampler(test_set, shuffle=False)
+
+        train_loader = DataLoader(
+            train_set,
+            collate_fn=col_fn_retro,
+            batch_size=args.bs,
+            shuffle=False,
+            pin_memory=True,
+            sampler=train_sampler,
+            num_workers=args.num_workers,
+        )
+        valid_loader = DataLoader(
+            val_set,
+            collate_fn=col_fn_retro,
+            batch_size=args.bs,
+            shuffle=False,
+            pin_memory=True,
+            sampler=val_sampler,
+            num_workers=args.num_workers,
+        )
+        test_loader = DataLoader(
+            test_set,
+            collate_fn=col_fn_retro,
+            batch_size=args.bs,
+            shuffle=False,
+            pin_memory=True,
+            sampler=test_sampler,
+            num_workers=args.num_workers,
+        )
+
+        model = UAlign(**model_arch).to(device)
+        if args.checkpoint != "":
+            weight = torch.load(args.checkpoint, map_location=device)
+            model.load_state_dict(weight, strict=args.strict_load)
+
+        model = torch.nn.parallel.DistributedDataParallel(
+            model,
+            device_ids=[worker_idx],
+            output_device=worker_idx,
+        )
+
+        optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+        lr_scher = ExponentialLR(optimizer, args.lrgamma)
+        best_cov, best_ep = None, None
+        metric_best_val = {"trans_acc": -1.0, "token_acc": -1.0}
+        metric_best_ep = {k: -1 for k in metric_best_val.keys()}
+
+        log_info = {
+            "args": args.__dict__,
+            "model_arch": model_arch,
+            "train_loss": [],
+            "valid_metric": [],
+            "test_metric": [],
+        }
 
         if verbose:
-            print("[TRAIN]", log_info["train_loss"][-1])
-            print("[VALID]", log_info["valid_metric"][-1])
-            print("[TEST]", log_info["test_metric"][-1])
             with open(log_dir, "w") as fout:
                 json.dump(log_info, fout, indent=4)
+            with open(token_dir, "wb") as fout:
+                pickle.dump(tokenizer, fout)
 
-            valid_acc = log_info["valid_metric"][-1]["trans_acc"]
-            if best_cov is None or valid_acc > best_cov:
-                best_cov, best_ep = valid_acc, ep
-                torch.save(model.module.state_dict(), model_dir)
+        for ep in range(args.epoch):
+            if verbose:
+                print(f"[INFO] traing at epoch {ep + 1}")
+            train_sampler.set_epoch(ep)
 
-        for k, v in log_info["valid_metric"][-1].items():
-            if v > metric_best_val[k]:
-                metric_best_val[k] = v
-                metric_best_ep[k] = ep
+            loss = train_g2s_ddp(
+                loader=train_loader,
+                model=model,
+                optimizer=optimizer,
+                device=device,
+                tokenizer=tokenizer,
+                pad_token="<PAD>",
+                unk="<UNK>",
+                warmup=(ep < args.warmup),
+                verbose=verbose,
+                grad_accum_steps=args.grad_accum_steps,
+            )
+            valid_results = eval_g2s_ddp(
+                loader=valid_loader,
+                model=model,
+                device=device,
+                tokenizer=tokenizer,
+                pad_token="<PAD>",
+                end_token="<END>",
+                unk_token="<UNK>",
+                verbose=verbose,
+            )
+            test_results = eval_g2s_ddp(
+                loader=test_loader,
+                model=model,
+                device=device,
+                tokenizer=tokenizer,
+                pad_token="<PAD>",
+                end_token="<END>",
+                unk_token="<UNK>",
+                verbose=verbose,
+            )
 
-        if (
-            args.early_stop >= 5
-            and ep + 1 >= max(args.kill_protect, args.early_stop)
-        ):
-            if should_early_stop_by_best_epoch(
-                metric_best_ep, ep, args.early_stop
+            torch_dist.barrier()
+            loss.all_reduct(device)
+            valid_results.all_reduct(device)
+            test_results.all_reduct(device)
+
+            log_info["train_loss"].append(loss.get_all_value_dict())
+            log_info["valid_metric"].append(valid_results.get_all_value_dict())
+            log_info["test_metric"].append(test_results.get_all_value_dict())
+
+            if ep >= args.warmup:
+                lr_scher.step()
+                if verbose:
+                    print("[INFO] last_lr:", lr_scher.get_last_lr())
+
+            if verbose:
+                print("[TRAIN]", log_info["train_loss"][-1])
+                print("[VALID]", log_info["valid_metric"][-1])
+                print("[TEST]", log_info["test_metric"][-1])
+                with open(log_dir, "w") as fout:
+                    json.dump(log_info, fout, indent=4)
+
+                valid_acc = log_info["valid_metric"][-1]["trans_acc"]
+                if best_cov is None or valid_acc > best_cov:
+                    best_cov, best_ep = valid_acc, ep
+                    torch.save(model.module.state_dict(), model_dir)
+
+            for k, v in log_info["valid_metric"][-1].items():
+                if v > metric_best_val[k]:
+                    metric_best_val[k] = v
+                    metric_best_ep[k] = ep
+
+            if (
+                args.early_stop >= 5
+                and ep + 1 >= max(args.kill_protect, args.early_stop)
             ):
-                break
+                if should_early_stop_by_best_epoch(
+                    metric_best_ep, ep, args.early_stop
+                ):
+                    break
 
-    if not verbose:
-        return
-    print("[BEST EP]", best_ep)
-    print("[BEST TEST]", log_info["test_metric"][best_ep])
+        if verbose:
+            print("[BEST EP]", best_ep)
+            print("[BEST TEST]", log_info["test_metric"][best_ep])
+    finally:
+        cleanup_distributed()
 
 
 if __name__ == "__main__":
@@ -253,16 +267,22 @@ if __name__ == "__main__":
         help="smiles randomization probability for train split",
     )
     parser.add_argument(
-        "--base_log", default="log_ualign", type=str,
-        help="base directory for logs/checkpoints"
+        "--base_log",
+        default="log_ualign",
+        type=str,
+        help="base directory for logs/checkpoints",
     )
     parser.add_argument(
-        "--token_path", type=str, default="",
-        help="json token file path (used when not loading tokenizer checkpoint)"
+        "--token_path",
+        type=str,
+        default="",
+        help="json token file path (used when not loading tokenizer checkpoint)",
     )
     parser.add_argument(
-        "--checkpoint", type=str, default="",
-        help="model checkpoint path to resume from"
+        "--checkpoint",
+        type=str,
+        default="",
+        help="model checkpoint path to resume from",
     )
     parser.add_argument(
         "--strict_load",
@@ -270,12 +290,16 @@ if __name__ == "__main__":
         help="load checkpoint with strict=True (default: strict=False)",
     )
     parser.add_argument(
-        "--token_ckpt", type=str, default="",
-        help="tokenizer checkpoint path (required with --checkpoint)"
+        "--token_ckpt",
+        type=str,
+        default="",
+        help="tokenizer checkpoint path (required with --checkpoint)",
     )
     parser.add_argument(
-        "--lrgamma", type=float, default=1,
-        help="gamma for ExponentialLR scheduler"
+        "--lrgamma",
+        type=float,
+        default=1,
+        help="gamma for ExponentialLR scheduler",
     )
     parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
     parser.add_argument(
@@ -291,12 +315,25 @@ if __name__ == "__main__":
         help="minimum epoch index to enable early-stop checking",
     )
     parser.add_argument("--num_workers", type=int, default=0, help="dataloader workers")
-    parser.add_argument("--num_gpus", type=int, default=1, help="number of DDP processes")
-    parser.add_argument("--port", type=int, default=12345, help="DDP init tcp port")
     parser.add_argument(
-        "--log_name", type=str, default="",
-        help="custom log folder name (defaults to timestamp)"
+        "--num_gpus",
+        type=int,
+        default=1,
+        help="total DDP processes / GPUs (overridden by torchrun env)",
     )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=12345,
+        help="DDP init tcp port (overridden by torchrun env)",
+    )
+    parser.add_argument(
+        "--log_name",
+        type=str,
+        default="",
+        help="custom log folder name (defaults to timestamp)",
+    )
+    parser.add_argument("--local_rank", "--local-rank", default=-1, type=int)
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
     print(args)
@@ -321,15 +358,5 @@ if __name__ == "__main__":
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
 
-    log_dir, model_dir, token_dir = create_log_model(
-        args, model_arch.get("model", None)
-    )
-    with open(token_dir, "wb") as fout:
-        pickle.dump(tokenizer, fout)
-
     fix_seed(args.seed)
-    torch_mp.spawn(
-        main_worker,
-        nprocs=args.num_gpus,
-        args=(args, tokenizer, model_arch, log_dir, model_dir),
-    )
+    main_worker(args, tokenizer, model_arch)

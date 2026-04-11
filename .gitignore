@@ -5,3 +5,4 @@ visualization/
 debug_one_batch.py
 data_processing/uspto_full_datacheck.py
 debug_data/
+run_scripts/
