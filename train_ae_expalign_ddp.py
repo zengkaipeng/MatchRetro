@@ -50,6 +50,7 @@ def create_log_model(args, model_type=None, run_name=None):
 def main_worker(args, tokenizer, model_arch):
     print("[INFO] Starting torchrun worker")
     device, verbose = init_distributed_from_env(args)
+    show_progress = verbose and (not args.scilence)
     worker_idx = args.local_rank
 
     try:
@@ -59,7 +60,7 @@ def main_worker(args, tokenizer, model_arch):
         )
 
         train_moles, train_reac = load_moles(
-            args.train_data_path, part=None, verbose=verbose
+            args.train_data_path, part=None, verbose=show_progress
         )
         with open(args.valid_data_path) as fin:
             valid_smiles = json.load(fin)
@@ -135,7 +136,7 @@ def main_worker(args, tokenizer, model_arch):
                 pad_token="<PAD>",
                 unk="<UNK>",
                 warmup=(ep < args.warmup),
-                verbose=verbose,
+                verbose=show_progress,
                 weight_match=args.weight_match,
                 grad_accum_steps=args.grad_accum_steps,
             )
@@ -147,7 +148,7 @@ def main_worker(args, tokenizer, model_arch):
                 pad_token="<PAD>",
                 end_token="<END>",
                 unk_token="<UNK>",
-                verbose=verbose,
+                verbose=show_progress,
             )
 
             torch_dist.barrier()
@@ -278,12 +279,6 @@ if __name__ == "__main__":
     )
     parser.add_argument("--num_workers", default=0, type=int, help="dataloader workers")
     parser.add_argument(
-        "--num_gpus",
-        type=int,
-        default=1,
-        help="total DDP processes / GPUs (overridden by torchrun env)",
-    )
-    parser.add_argument(
         "--port",
         type=int,
         default=12345,
@@ -294,6 +289,11 @@ if __name__ == "__main__":
         type=str,
         default="",
         help="custom log folder name (defaults to timestamp)",
+    )
+    parser.add_argument(
+        "--scilence",
+        action="store_true",
+        help="disable tqdm progress bars while keeping epoch/final summaries",
     )
     parser.add_argument("--local_rank", "--local-rank", default=-1, type=int)
     args = parser.parse_args()

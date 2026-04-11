@@ -26,7 +26,6 @@ def init_distributed_from_env(args):
     args.world_size = world_size
     args.local_rank = local_rank
     args.local_world_size = local_world_size
-    args.num_gpus = world_size
     if hasattr(args, "port"):
         args.port = int(os.environ.get("MASTER_PORT", args.port))
 

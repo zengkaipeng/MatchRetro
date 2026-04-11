@@ -56,6 +56,7 @@ def _read_rxn_class(df):
 def main_worker(args, tokenizer, model_arch):
     print("[INFO] Starting torchrun worker")
     device, verbose = init_distributed_from_env(args)
+    show_progress = verbose and (not args.scilence)
     worker_idx = args.local_rank
 
     try:
@@ -165,7 +166,7 @@ def main_worker(args, tokenizer, model_arch):
                 pad_token="<PAD>",
                 unk="<UNK>",
                 warmup=(ep < args.warmup),
-                verbose=verbose,
+                verbose=show_progress,
                 grad_accum_steps=args.grad_accum_steps,
             )
             valid_results = eval_g2s_ddp(
@@ -176,7 +177,7 @@ def main_worker(args, tokenizer, model_arch):
                 pad_token="<PAD>",
                 end_token="<END>",
                 unk_token="<UNK>",
-                verbose=verbose,
+                verbose=show_progress,
             )
             test_results = eval_g2s_ddp(
                 loader=test_loader,
@@ -186,7 +187,7 @@ def main_worker(args, tokenizer, model_arch):
                 pad_token="<PAD>",
                 end_token="<END>",
                 unk_token="<UNK>",
-                verbose=verbose,
+                verbose=show_progress,
             )
 
             torch_dist.barrier()
@@ -316,12 +317,6 @@ if __name__ == "__main__":
     )
     parser.add_argument("--num_workers", type=int, default=0, help="dataloader workers")
     parser.add_argument(
-        "--num_gpus",
-        type=int,
-        default=1,
-        help="total DDP processes / GPUs (overridden by torchrun env)",
-    )
-    parser.add_argument(
         "--port",
         type=int,
         default=12345,
@@ -332,6 +327,11 @@ if __name__ == "__main__":
         type=str,
         default="",
         help="custom log folder name (defaults to timestamp)",
+    )
+    parser.add_argument(
+        "--scilence",
+        action="store_true",
+        help="disable tqdm progress bars while keeping epoch/final summaries",
     )
     parser.add_argument("--local_rank", "--local-rank", default=-1, type=int)
     args = parser.parse_args()
