@@ -95,8 +95,16 @@ if __name__ == "__main__":
         help="smiles augmentation count per sample"
     )
     parser.add_argument(
-        "--beam_smiles", type=int, default=10,
-        help="beam size for smiles decoding"
+        "--beam_size",
+        type=int,
+        default=20,
+        help="base beam size for sequence decoding",
+    )
+    parser.add_argument(
+        "--beam_token",
+        type=int,
+        default=None,
+        help="ExpAlign token beam size; None means using beam_size",
     )
     parser.add_argument(
         "--beam_match",
@@ -182,7 +190,8 @@ if __name__ == "__main__":
                 atom_symbols=atom_syms,
                 device=device,
                 tokenizer=tokenizer,
-                beam_smiles=args.beam_smiles,
+                beam_size=args.beam_size,
+                beam_token=args.beam_token,
                 beam_match=args.beam_match,
                 max_len=args.max_len,
                 end_token="<END>",
@@ -196,7 +205,7 @@ if __name__ == "__main__":
                 start_tokens=st,
                 device=device,
                 tokenizer=tokenizer,
-                beam_smiles=args.beam_smiles,
+                beam_size=args.beam_size,
                 max_len=args.max_len,
                 end_token="<END>",
                 pad_token="<PAD>",

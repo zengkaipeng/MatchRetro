@@ -45,7 +45,7 @@ def greedy_inference_ualign(
 
 
 def beam_search_ualign(
-    model, prod, start_tokens, device, tokenizer,  beam_smiles=10,
+    model, prod, start_tokens, device, tokenizer, beam_size=20,
     max_len=500, end_token='<END>', pad_token='<PAD>'
 ):
     model, prod = model.eval(), prod.to(device)
@@ -60,7 +60,7 @@ def beam_search_ualign(
     with torch.no_grad():
         sm_seq, sm_logs, sm_belong = model.beam_search(
             G=prod, res=start_tokens, padding_idx=pad_index,
-            end_idx=end_index, beam=beam_smiles,
+            end_idx=end_index, beam=beam_size,
             max_len=max_len, left_parenthesis_idx=left_idx,
             right_parenthesis_idx=right_idx
         )
@@ -123,13 +123,17 @@ def beam_search_expalign(
     atom_symbols,
     device,
     tokenizer,
-    beam_smiles=10,
+    beam_size=20,
+    beam_token=None,
     beam_match=5,
     max_len=500,
     end_token='<END>',
     pad_token='<PAD>',
     return_token_pos=False,
 ):
+    if beam_token is None:
+        beam_token = beam_size
+
     model, prod = model.eval(), prod.to(device)
     pad_index = tokenizer.token2idx[pad_token]
     end_index = tokenizer.token2idx[end_token]
@@ -155,7 +159,8 @@ def beam_search_expalign(
             memory_symbol_idx=memory_symbol_idx,
             padding_idx=pad_index,
             end_idx=end_index,
-            beam=beam_smiles,
+            beam=beam_size,
+            beam_token=beam_token,
             beam_match=beam_match,
             max_len=max_len,
             left_parenthesis_idx=left_idx,
