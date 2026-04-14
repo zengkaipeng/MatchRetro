@@ -303,6 +303,10 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
             dropout=dropout,
             batch_first=batch_first,
         )
+        if self.self_attn.batch_first != self.multihead_attn.batch_first:
+            raise ValueError(
+                "batch_first mismatch between self_attn and multihead_attn"
+            )
 
         self.linear1 = torch.nn.Linear(d_model, dim_feedforward)
         self.dropout = torch.nn.Dropout(dropout)
@@ -443,6 +447,10 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
         return self.dropout3(x)
 
     def project_memory_kv_cache(self, memory: torch.Tensor):
+        if self.batch_first != self.multihead_attn.batch_first:
+            raise ValueError(
+                "batch_first mismatch between layer and multihead_attn"
+            )
         memory_bf = self._to_batch_first(memory, self.batch_first)
         return self._project_memory_kv(self.multihead_attn, memory_bf)
 
@@ -495,6 +503,10 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
         memory_key_padding_mask: Optional[torch.Tensor] = None,
         step_idx: Optional[int] = None,
     ):
+        if self.batch_first != self.multihead_attn.batch_first:
+            raise ValueError(
+                "batch_first mismatch between layer and multihead_attn"
+            )
         x = self._to_batch_first(tgt, self.batch_first)
         if x.shape[1] != 1:
             raise ValueError(

@@ -106,8 +106,12 @@ class CachedTransformerDecoderLayer(torch.nn.TransformerDecoderLayer):
         return mha.out_proj(out)
 
     def project_memory_kv_cache(self, memory: torch.Tensor):
+        if self.self_attn.batch_first != self.multihead_attn.batch_first:
+            raise ValueError(
+                "batch_first mismatch between self_attn and multihead_attn"
+            )
         memory_bf = self._to_batch_first(
-            memory, batch_first=self.self_attn.batch_first
+            memory, batch_first=self.multihead_attn.batch_first
         )
         return self._project_kv_for_cache(self.multihead_attn, memory_bf)
 
@@ -119,6 +123,10 @@ class CachedTransformerDecoderLayer(torch.nn.TransformerDecoderLayer):
         memory_v: torch.Tensor,
         memory_key_padding_mask: Optional[torch.Tensor] = None,
     ):
+        if self.self_attn.batch_first != self.multihead_attn.batch_first:
+            raise ValueError(
+                "batch_first mismatch between self_attn and multihead_attn"
+            )
         batch_first = self.self_attn.batch_first
         x_bf = self._to_batch_first(x, batch_first=batch_first)
         if x_bf.shape[1] != 1:
