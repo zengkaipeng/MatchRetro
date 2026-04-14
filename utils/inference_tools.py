@@ -25,7 +25,7 @@ def _pack_beam_answers(seqs, logs, belong, tokenizer, pad_token, end_token, bs):
 
 def greedy_inference_ualign(
     model, prod, start_tokens, device, tokenizer, max_len=500,
-    pad_token='<PAD>', end_token='<END>'
+    pad_token='<PAD>', end_token='<END>', use_kv_cache=True
 ):
     model = model.eval()
     pad_index = tokenizer.token2idx[pad_token]
@@ -36,7 +36,7 @@ def greedy_inference_ualign(
     with torch.no_grad():
         sm_seq, _ = model.decode_seq(
             G=prod, res=answers, padding_idx=pad_index,
-            end_idx=end_index, max_len=max_len
+            end_idx=end_index, max_len=max_len, use_kv_cache=use_kv_cache
         )
 
     sm_seq = tokenizer.decode2d(sm_seq.tolist())
@@ -46,7 +46,7 @@ def greedy_inference_ualign(
 
 def beam_search_ualign(
     model, prod, start_tokens, device, tokenizer, beam_size=20,
-    max_len=500, end_token='<END>', pad_token='<PAD>'
+    max_len=500, end_token='<END>', pad_token='<PAD>', use_kv_cache=True
 ):
     model, prod = model.eval(), prod.to(device)
     pad_index = tokenizer.token2idx[pad_token]
@@ -62,7 +62,8 @@ def beam_search_ualign(
             G=prod, res=start_tokens, padding_idx=pad_index,
             end_idx=end_index, beam=beam_size,
             max_len=max_len, left_parenthesis_idx=left_idx,
-            right_parenthesis_idx=right_idx
+            right_parenthesis_idx=right_idx,
+            use_kv_cache=use_kv_cache,
         )
 
     return _pack_beam_answers(
@@ -81,6 +82,7 @@ def greedy_inference_expalign(
     pad_token='<PAD>',
     end_token='<END>',
     return_token_pos=False,
+    use_kv_cache=True,
 ):
     model = model.eval()
     pad_index = tokenizer.token2idx[pad_token]
@@ -107,6 +109,7 @@ def greedy_inference_expalign(
             padding_idx=pad_index,
             end_idx=end_index,
             max_len=max_len,
+            use_kv_cache=use_kv_cache,
         )
 
     sm_seq = tokenizer.decode2d(sm_seq.tolist())
@@ -130,6 +133,7 @@ def beam_search_expalign(
     end_token='<END>',
     pad_token='<PAD>',
     return_token_pos=False,
+    use_kv_cache=True,
 ):
     if beam_token is None:
         beam_token = beam_size
@@ -165,6 +169,7 @@ def beam_search_expalign(
             max_len=max_len,
             left_parenthesis_idx=left_idx,
             right_parenthesis_idx=right_idx,
+            use_kv_cache=use_kv_cache,
         )
 
     answers = _pack_beam_answers(

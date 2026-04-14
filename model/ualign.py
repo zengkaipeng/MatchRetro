@@ -128,30 +128,43 @@ class UAlign(torch.nn.Module):
         padding_idx,
         end_idx,
         max_len=400,
+        use_kv_cache=True,
     ):
         memory, memory_padding = self.encode(G)
         bs, device = memory.shape[0], memory.device
         log_logits = torch.zeros(bs, device=device)
         alive = torch.ones(bs, dtype=torch.bool, device=device)
-        memory_cache = self.decoder.build_memory_cache(memory)
-        alive_cache = [None for _ in self.decoder.layers]
+        if use_kv_cache:
+            memory_cache = self.decoder.build_memory_cache(memory)
+            alive_cache = [None for _ in self.decoder.layers]
+        else:
+            memory_cache = None
+            alive_cache = None
 
         for _ in range(max_len):
             if not torch.any(alive).item():
                 break
 
             alive_idx = torch.where(alive)[0]
-            x = self._embed_last_step(
-                token_ids=res[alive, -1:].contiguous(), step_idx=res.shape[1] - 1
-            )
-            out, alive_cache = self.decoder.forward_kv_cache(
-                x=x,
-                self_cache=alive_cache,
-                memory_cache=memory_cache,
-                memory_key_padding_mask=memory_padding,
-                memory_select_idx=alive_idx,
-            )
-            token_logits = self.out_layer(out)[:, -1]
+            if use_kv_cache:
+                x = self._embed_last_step(
+                    token_ids=res[alive, -1:].contiguous(),
+                    step_idx=res.shape[1] - 1,
+                )
+                out, alive_cache = self.decoder.forward_kv_cache(
+                    x=x,
+                    self_cache=alive_cache,
+                    memory_cache=memory_cache,
+                    memory_key_padding_mask=memory_padding,
+                    memory_select_idx=alive_idx,
+                )
+                token_logits = self.out_layer(out)[:, -1]
+            else:
+                token_logits = self.decode_a_step(
+                    memory=memory[alive_idx],
+                    seq=res[alive_idx],
+                    memory_key_padding_mask=memory_padding[alive_idx],
+                )[:, -1]
             out = torch.log_softmax(token_logits, dim=-1)
             pred = torch.argmax(out, dim=-1)
             pred_log = out[torch.arange(pred.shape[0], device=device), pred]
@@ -169,13 +182,14 @@ class UAlign(torch.nn.Module):
             next_alive = alive.clone()
             next_alive[alive] = pred != end_idx
             alive = next_alive
-            keep_alive = pred != end_idx
-            if torch.any(keep_alive).item():
-                alive_cache = select_kv_cache(
-                    alive_cache, torch.where(keep_alive)[0]
-                )
-            else:
-                alive_cache = [None for _ in self.decoder.layers]
+            if use_kv_cache:
+                keep_alive = pred != end_idx
+                if torch.any(keep_alive).item():
+                    alive_cache = select_kv_cache(
+                        alive_cache, torch.where(keep_alive)[0]
+                    )
+                else:
+                    alive_cache = [None for _ in self.decoder.layers]
 
         return res, log_logits
 
@@ -190,6 +204,7 @@ class UAlign(torch.nn.Module):
         max_len=400,
         left_parenthesis_idx=-1,
         right_parenthesis_idx=-1,
+        use_kv_cache=True,
     ):
         if (
             (left_parenthesis_idx != -1 and right_parenthesis_idx == -1)
@@ -206,8 +221,12 @@ class UAlign(torch.nn.Module):
         belong = torch.arange(0, bs, device=device)
         n_close = torch.zeros(bs, dtype=torch.long, device=device)
         alive = torch.ones(bs, dtype=bool, device=device)
-        memory_cache = self.decoder.build_memory_cache(memory)
-        alive_cache = [None for _ in self.decoder.layers]
+        if use_kv_cache:
+            memory_cache = self.decoder.build_memory_cache(memory)
+            alive_cache = [None for _ in self.decoder.layers]
+        else:
+            memory_cache = None
+            alive_cache = None
 
         for _ in range(max_len):
             dead = torch.logical_not(alive)
@@ -225,9 +244,12 @@ class UAlign(torch.nn.Module):
                 log_cand = [log_logits[dead]]
                 close_cand = [n_close[dead]]
                 alive_cand = [torch.zeros(n_dead, dtype=bool, device=device)]
-                cache_ref = [
-                    torch.full((n_dead,), -1, dtype=torch.long, device=device)
-                ]
+                if use_kv_cache:
+                    cache_ref = [
+                        torch.full((n_dead,), -1, dtype=torch.long, device=device)
+                    ]
+                else:
+                    cache_ref = []
             else:
                 seq_cand, bel_cand, log_cand = [], [], []
                 close_cand, alive_cand = [], []
@@ -238,18 +260,25 @@ class UAlign(torch.nn.Module):
             log_alive = log_logits[alive]
             bel_alive = belong[alive]
 
-            x = self._embed_last_step(
-                token_ids=res_alive[:, -1:].contiguous(),
-                step_idx=res.shape[1] - 1,
-            )
-            out, alive_cache = self.decoder.forward_kv_cache(
-                x=x,
-                self_cache=alive_cache,
-                memory_cache=memory_cache,
-                memory_key_padding_mask=memory_padding,
-                memory_select_idx=bel_alive,
-            )
-            token_logits = self.out_layer(out)[:, -1]
+            if use_kv_cache:
+                x = self._embed_last_step(
+                    token_ids=res_alive[:, -1:].contiguous(),
+                    step_idx=res.shape[1] - 1,
+                )
+                out, alive_cache = self.decoder.forward_kv_cache(
+                    x=x,
+                    self_cache=alive_cache,
+                    memory_cache=memory_cache,
+                    memory_key_padding_mask=memory_padding,
+                    memory_select_idx=bel_alive,
+                )
+                token_logits = self.out_layer(out)[:, -1]
+            else:
+                token_logits = self.decode_a_step(
+                    memory=memory[bel_alive],
+                    seq=res_alive,
+                    memory_key_padding_mask=memory_padding[bel_alive],
+                )[:, -1]
             rc_out = torch.log_softmax(token_logits, dim=-1)
 
             dup = min(rc_out.shape[-1], beam)
@@ -272,19 +301,21 @@ class UAlign(torch.nn.Module):
             log_cand.append(log_alive.reshape(-1))
             close_cand.append(n_close_alive.reshape(-1))
             alive_cand.append(alive_alive.reshape(-1))
-            expanded_cache = repeat_kv_cache(alive_cache, dup)
-            cache_ref.append(
-                torch.arange(
-                    0, alive_alive.numel(), dtype=torch.long, device=device
+            if use_kv_cache:
+                expanded_cache = repeat_kv_cache(alive_cache, dup)
+                cache_ref.append(
+                    torch.arange(
+                        0, alive_alive.numel(), dtype=torch.long, device=device
+                    )
                 )
-            )
 
             res = torch.cat(seq_cand, dim=0)
             belong = torch.cat(bel_cand, dim=0)
             log_logits = torch.cat(log_cand, dim=0)
             n_close = torch.cat(close_cand, dim=0)
             alive = torch.cat(alive_cand, dim=0)
-            cache_ref = torch.cat(cache_ref, dim=0)
+            if use_kv_cache:
+                cache_ref = torch.cat(cache_ref, dim=0)
 
             illegal = (n_close < 0) | ((~alive) & (n_close != 0))
             log_logits[illegal] = float("-inf")
@@ -296,7 +327,8 @@ class UAlign(torch.nn.Module):
             belong = belong[order]
             n_close = n_close[order]
             alive = alive[order]
-            cache_ref = cache_ref[order]
+            if use_kv_cache:
+                cache_ref = cache_ref[order]
 
             topk_mask = generate_topk_mask(belong, bs, beam)
             log_logits = log_logits[topk_mask]
@@ -304,17 +336,20 @@ class UAlign(torch.nn.Module):
             belong = belong[topk_mask]
             n_close = n_close[topk_mask]
             alive = alive[topk_mask]
-            cache_ref = cache_ref[topk_mask]
+            if use_kv_cache:
+                cache_ref = cache_ref[topk_mask]
 
-            if torch.any(alive).item():
-                alive_cache_idx = cache_ref[alive]
-                if torch.any(alive_cache_idx < 0).item():
-                    raise RuntimeError(
-                        "Invalid cache reference found for alive beam candidate."
-                    )
-                alive_cache = select_kv_cache(expanded_cache, alive_cache_idx)
-            else:
-                alive_cache = [None for _ in self.decoder.layers]
+            if use_kv_cache:
+                if torch.any(alive).item():
+                    alive_cache_idx = cache_ref[alive]
+                    if torch.any(alive_cache_idx < 0).item():
+                        raise RuntimeError(
+                            "Invalid cache reference found for alive beam "
+                            "candidate."
+                        )
+                    alive_cache = select_kv_cache(expanded_cache, alive_cache_idx)
+                else:
+                    alive_cache = [None for _ in self.decoder.layers]
 
             if not torch.any(alive).item():
                 break

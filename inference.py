@@ -113,6 +113,11 @@ if __name__ == "__main__":
         help="beam size for ExpAlign match-position decoding",
     )
     parser.add_argument(
+        "--disable_kv_cache",
+        action="store_true",
+        help="disable KV cache in decoding and recompute decoder states each step",
+    )
+    parser.add_argument(
         "--write_every", type=int, default=1000,
         help="flush interval for saving intermediate results"
     )
@@ -196,6 +201,7 @@ if __name__ == "__main__":
                 max_len=args.max_len,
                 end_token="<END>",
                 pad_token="<PAD>",
+                use_kv_cache=not args.disable_kv_cache,
             )
         else:
             data, st, rinfo = batch
@@ -209,6 +215,7 @@ if __name__ == "__main__":
                 max_len=args.max_len,
                 end_token="<END>",
                 pad_token="<PAD>",
+                use_kv_cache=not args.disable_kv_cache,
             )
 
         assert len(answers) % args.aug_time == 0, "aug error"
