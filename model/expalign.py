@@ -131,6 +131,57 @@ class ExpAlign(torch.nn.Module):
 
         return type_emb
 
+    def _compose_typed_token(self, token_ids: torch.Tensor, token_pos: torch.Tensor):
+        tok_emb = self.word_emb(token_ids)
+        type_emb = self._build_type_embedding(token_pos, dtype=tok_emb.dtype)
+        return tok_emb + type_emb
+
+    def _forward_token_step_kv(
+        self,
+        token_ids: torch.Tensor,
+        token_pos: torch.Tensor,
+        self_cache,
+        memory_cache,
+        memory_padding: torch.Tensor,
+        memory_select_idx: torch.Tensor,
+        step_idx: int,
+    ):
+        posed_tok = self._compose_typed_token(token_ids, token_pos)
+        out_step, new_cache = self.decoder.forward_kv_cache(
+            tgt=posed_tok,
+            self_cache=self_cache,
+            memory_cache=memory_cache,
+            memory_key_padding_mask=memory_padding,
+            memory_select_idx=memory_select_idx,
+            step_idx=step_idx,
+        )
+        return out_step[:, -1], new_cache
+
+    def _prefill_kv_hidden(
+        self,
+        res: torch.Tensor,
+        token_pos: torch.Tensor,
+        memory: torch.Tensor,
+        memory_padding: torch.Tensor,
+    ):
+        memory_cache = self.decoder.build_memory_cache(memory)
+        alive_cache = [None for _ in self.decoder.layers]
+        alive_hidden = None
+        init_idx = torch.arange(res.shape[0], device=res.device)
+        for step_idx in range(res.shape[1]):
+            tok_step = res[:, step_idx: step_idx + 1]
+            pos_step = token_pos[:, step_idx: step_idx + 1]
+            alive_hidden, alive_cache = self._forward_token_step_kv(
+                token_ids=tok_step,
+                token_pos=pos_step,
+                self_cache=alive_cache,
+                memory_cache=memory_cache,
+                memory_padding=memory_padding,
+                memory_select_idx=init_idx,
+                step_idx=step_idx,
+            )
+        return memory_cache, alive_cache, alive_hidden
+
     def forward(
         self,
         G,
@@ -470,27 +521,12 @@ class ExpAlign(torch.nn.Module):
             )
 
         if use_kv_cache:
-            memory_cache = self.decoder.build_memory_cache(memory)
-            alive_cache = [None for _ in self.decoder.layers]
-            alive_idx = torch.arange(bs, device=device)
-            alive_hidden = None
-            for step_idx in range(res.shape[1]):
-                tok_step = res[:, step_idx: step_idx + 1]
-                pos_step = token_pos[:, step_idx: step_idx + 1]
-                tok_emb = self.word_emb(tok_step)
-                type_emb = self._build_type_embedding(
-                    pos_step, dtype=tok_emb.dtype
-                )
-                posed_tok = tok_emb + type_emb
-                out_step, alive_cache = self.decoder.forward_kv_cache(
-                    tgt=posed_tok,
-                    self_cache=alive_cache,
-                    memory_cache=memory_cache,
-                    memory_key_padding_mask=memory_padding,
-                    memory_select_idx=alive_idx,
-                    step_idx=step_idx,
-                )
-                alive_hidden = out_step[:, -1]
+            memory_cache, alive_cache, alive_hidden = self._prefill_kv_hidden(
+                res=res,
+                token_pos=token_pos,
+                memory=memory,
+                memory_padding=memory_padding,
+            )
         else:
             memory_cache = None
             alive_cache = None
@@ -692,20 +728,15 @@ class ExpAlign(torch.nn.Module):
                     keep_cache = select_kv_cache(alive_cache, keep_local)
                     keep_tok = new_tokens[keep_global].unsqueeze(-1)
                     keep_pos = new_pos[keep_global].unsqueeze(-1)
-                    keep_tok_emb = self.word_emb(keep_tok)
-                    keep_type_emb = self._build_type_embedding(
-                        keep_pos, dtype=keep_tok_emb.dtype
-                    )
-                    keep_query = keep_tok_emb + keep_type_emb
-                    keep_out, alive_cache = self.decoder.forward_kv_cache(
-                        tgt=keep_query,
+                    alive_hidden, alive_cache = self._forward_token_step_kv(
+                        token_ids=keep_tok,
+                        token_pos=keep_pos,
                         self_cache=keep_cache,
                         memory_cache=memory_cache,
-                        memory_key_padding_mask=memory_padding,
+                        memory_padding=memory_padding,
                         memory_select_idx=keep_global,
                         step_idx=res.shape[1] - 1,
                     )
-                    alive_hidden = keep_out[:, -1]
                 else:
                     alive_cache = [None for _ in self.decoder.layers]
                     alive_hidden = None
@@ -774,27 +805,12 @@ class ExpAlign(torch.nn.Module):
             (bs, memory.shape[1]), dtype=torch.bool, device=device
         )
         if use_kv_cache:
-            memory_cache = self.decoder.build_memory_cache(memory)
-            alive_cache = [None for _ in self.decoder.layers]
-            alive_hidden = None
-            init_idx = torch.arange(bs, device=device)
-            for step_idx in range(res.shape[1]):
-                tok_step = res[:, step_idx: step_idx + 1]
-                pos_step = token_pos[:, step_idx: step_idx + 1]
-                tok_emb = self.word_emb(tok_step)
-                type_emb = self._build_type_embedding(
-                    pos_step, dtype=tok_emb.dtype
-                )
-                posed_tok = tok_emb + type_emb
-                out_step, alive_cache = self.decoder.forward_kv_cache(
-                    tgt=posed_tok,
-                    self_cache=alive_cache,
-                    memory_cache=memory_cache,
-                    memory_key_padding_mask=memory_padding,
-                    memory_select_idx=init_idx,
-                    step_idx=step_idx,
-                )
-                alive_hidden = out_step[:, -1]
+            memory_cache, alive_cache, alive_hidden = self._prefill_kv_hidden(
+                res=res,
+                token_pos=token_pos,
+                memory=memory,
+                memory_padding=memory_padding,
+            )
         else:
             memory_cache = None
             alive_cache = None
@@ -1163,20 +1179,15 @@ class ExpAlign(torch.nn.Module):
                     base_cache = select_kv_cache(tok_cache, ref_alive)
                     tok_alive = res[alive, -1:]
                     pos_alive_last = token_pos[alive, -1:]
-                    tok_emb = self.word_emb(tok_alive)
-                    type_emb = self._build_type_embedding(
-                        pos_alive_last, dtype=tok_emb.dtype
-                    )
-                    posed_tok = tok_emb + type_emb
-                    out_alive, alive_cache = self.decoder.forward_kv_cache(
-                        tgt=posed_tok,
+                    alive_hidden, alive_cache = self._forward_token_step_kv(
+                        token_ids=tok_alive,
+                        token_pos=pos_alive_last,
                         self_cache=base_cache,
                         memory_cache=memory_cache,
-                        memory_key_padding_mask=memory_padding,
+                        memory_padding=memory_padding,
                         memory_select_idx=belong[alive],
                         step_idx=res.shape[1] - 1,
                     )
-                    alive_hidden = out_alive[:, -1]
                 else:
                     alive_hidden = None
                     alive_cache = [None for _ in self.decoder.layers]

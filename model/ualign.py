@@ -120,6 +120,28 @@ class UAlign(torch.nn.Module):
         pos = self.pe.pos_embedding[step_idx: step_idx + 1].to(x)
         return self.pe.dropout(x + pos)
 
+    def _decode_last_step_kv(
+        self,
+        token_ids,
+        step_idx,
+        self_cache,
+        memory_cache,
+        memory_padding,
+        memory_select_idx,
+    ):
+        x = self._embed_last_step(
+            token_ids=token_ids.contiguous(),
+            step_idx=step_idx,
+        )
+        out, new_cache = self.decoder.forward_kv_cache(
+            x=x,
+            self_cache=self_cache,
+            memory_cache=memory_cache,
+            memory_key_padding_mask=memory_padding,
+            memory_select_idx=memory_select_idx,
+        )
+        return out[:, -1], new_cache
+
     @torch.no_grad()
     def decode_seq(
         self,
@@ -147,18 +169,15 @@ class UAlign(torch.nn.Module):
 
             alive_idx = torch.where(alive)[0]
             if use_kv_cache:
-                x = self._embed_last_step(
-                    token_ids=res[alive, -1:].contiguous(),
+                last_hidden, alive_cache = self._decode_last_step_kv(
+                    token_ids=res[alive, -1:],
                     step_idx=res.shape[1] - 1,
-                )
-                out, alive_cache = self.decoder.forward_kv_cache(
-                    x=x,
                     self_cache=alive_cache,
                     memory_cache=memory_cache,
-                    memory_key_padding_mask=memory_padding,
+                    memory_padding=memory_padding,
                     memory_select_idx=alive_idx,
                 )
-                token_logits = self.out_layer(out)[:, -1]
+                token_logits = self.out_layer(last_hidden)
             else:
                 token_logits = self.decode_a_step(
                     memory=memory[alive_idx],
@@ -261,18 +280,15 @@ class UAlign(torch.nn.Module):
             bel_alive = belong[alive]
 
             if use_kv_cache:
-                x = self._embed_last_step(
-                    token_ids=res_alive[:, -1:].contiguous(),
+                last_hidden, alive_cache = self._decode_last_step_kv(
+                    token_ids=res_alive[:, -1:],
                     step_idx=res.shape[1] - 1,
-                )
-                out, alive_cache = self.decoder.forward_kv_cache(
-                    x=x,
                     self_cache=alive_cache,
                     memory_cache=memory_cache,
-                    memory_key_padding_mask=memory_padding,
+                    memory_padding=memory_padding,
                     memory_select_idx=bel_alive,
                 )
-                token_logits = self.out_layer(out)[:, -1]
+                token_logits = self.out_layer(last_hidden)
             else:
                 token_logits = self.decode_a_step(
                     memory=memory[bel_alive],

@@ -150,6 +150,61 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
             return mask.to(device=device)
         return mask.to(device=device, dtype=attn_dtype)
 
+    def _shape_step_attn_mask(
+        self,
+        attn_mask: torch.Tensor,
+        bs: int,
+        src_len: int,
+        attn_dtype: torch.dtype,
+        device: torch.device,
+    ) -> torch.Tensor:
+        if attn_mask.dim() == 1:
+            if attn_mask.shape[0] != src_len:
+                raise ValueError(
+                    "1D attn_mask shape must be [S], got "
+                    f"{tuple(attn_mask.shape)} with S={src_len}"
+                )
+            mask = attn_mask.view(1, 1, 1, src_len)
+        elif attn_mask.dim() == 2:
+            if attn_mask.shape == (1, src_len):
+                mask = attn_mask.view(1, 1, 1, src_len)
+            elif attn_mask.shape == (bs, src_len):
+                mask = attn_mask[:, None, None, :]
+            else:
+                raise ValueError(
+                    "2D attn_mask shape must be [1, S] or [bs, S], got "
+                    f"{tuple(attn_mask.shape)} with bs={bs}, S={src_len}"
+                )
+        elif attn_mask.dim() == 3:
+            if attn_mask.shape == (bs * self.num_heads, 1, src_len):
+                mask = attn_mask.view(bs, self.num_heads, 1, src_len)
+            elif attn_mask.shape == (bs, 1, src_len):
+                mask = attn_mask[:, None, :, :]
+            else:
+                raise ValueError(
+                    "3D attn_mask shape must be [bs*heads, 1, S] or "
+                    f"[bs, 1, S], got {tuple(attn_mask.shape)}"
+                )
+        elif attn_mask.dim() == 4:
+            if attn_mask.shape == (bs, self.num_heads, 1, src_len):
+                mask = attn_mask
+            elif attn_mask.shape == (bs, 1, 1, src_len):
+                mask = attn_mask
+            else:
+                raise ValueError(
+                    "4D attn_mask shape must be [bs, heads, 1, S] or "
+                    f"[bs, 1, 1, S], got {tuple(attn_mask.shape)}"
+                )
+        else:
+            raise ValueError(
+                "attn_mask for KV-step must be 1D/2D/3D/4D, got "
+                f"ndim={attn_mask.dim()}"
+            )
+
+        if mask.dtype == torch.bool:
+            return mask.to(device=device)
+        return mask.to(device=device, dtype=attn_dtype)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -215,6 +270,7 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
         self,
         x: torch.Tensor,
         kv_cache=None,
+        attn_mask: Optional[torch.Tensor] = None,
         key_padding_mask: Optional[torch.Tensor] = None,
         step_idx: Optional[int] = None,
     ):
@@ -253,6 +309,19 @@ class RoPEMultiheadSelfAttention(torch.nn.Module):
 
         attn = torch.matmul(q, k_all.transpose(-2, -1)) / math.sqrt(self.head_dim)
         src_len = attn.shape[-1]
+
+        if attn_mask is not None:
+            mask = self._shape_step_attn_mask(
+                attn_mask=attn_mask,
+                bs=x_b.shape[0],
+                src_len=src_len,
+                attn_dtype=attn.dtype,
+                device=attn.device,
+            )
+            if mask.dtype == torch.bool:
+                attn = attn.masked_fill(mask, float("-inf"))
+            else:
+                attn = attn + mask
 
         if key_padding_mask is not None:
             if key_padding_mask.shape != (x_b.shape[0], src_len):
@@ -373,11 +442,92 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
         return k, v
 
     @staticmethod
+    def _shape_step_attn_mask(
+        attn_mask: torch.Tensor,
+        bs: int,
+        num_heads: int,
+        src_len: int,
+        attn_dtype: torch.dtype,
+        device: torch.device,
+    ) -> torch.Tensor:
+        if attn_mask.dim() == 1:
+            if attn_mask.shape[0] != src_len:
+                raise ValueError(
+                    "1D attn_mask shape must be [S], got "
+                    f"{tuple(attn_mask.shape)} with S={src_len}"
+                )
+            mask = attn_mask.view(1, 1, 1, src_len)
+        elif attn_mask.dim() == 2:
+            if attn_mask.shape == (1, src_len):
+                mask = attn_mask.view(1, 1, 1, src_len)
+            elif attn_mask.shape == (bs, src_len):
+                mask = attn_mask[:, None, None, :]
+            else:
+                raise ValueError(
+                    "2D attn_mask shape must be [1, S] or [bs, S], got "
+                    f"{tuple(attn_mask.shape)} with bs={bs}, S={src_len}"
+                )
+        elif attn_mask.dim() == 3:
+            if attn_mask.shape == (bs * num_heads, 1, src_len):
+                mask = attn_mask.view(bs, num_heads, 1, src_len)
+            elif attn_mask.shape == (bs, 1, src_len):
+                mask = attn_mask[:, None, :, :]
+            else:
+                raise ValueError(
+                    "3D attn_mask shape must be [bs*heads, 1, S] or "
+                    f"[bs, 1, S], got {tuple(attn_mask.shape)}"
+                )
+        elif attn_mask.dim() == 4:
+            if attn_mask.shape == (bs, num_heads, 1, src_len):
+                mask = attn_mask
+            elif attn_mask.shape == (bs, 1, 1, src_len):
+                mask = attn_mask
+            else:
+                raise ValueError(
+                    "4D attn_mask shape must be [bs, heads, 1, S] or "
+                    f"[bs, 1, 1, S], got {tuple(attn_mask.shape)}"
+                )
+        else:
+            raise ValueError(
+                "attn_mask for KV-step must be 1D/2D/3D/4D, got "
+                f"ndim={attn_mask.dim()}"
+            )
+
+        if mask.dtype == torch.bool:
+            return mask.to(device=device)
+        return mask.to(device=device, dtype=attn_dtype)
+
+    @staticmethod
+    def _select_step_attn_mask(
+        attn_mask: Optional[torch.Tensor],
+        select_idx: Optional[torch.Tensor],
+        num_heads: int,
+    ) -> Optional[torch.Tensor]:
+        if attn_mask is None or select_idx is None:
+            return attn_mask
+        if attn_mask.dim() == 2 and attn_mask.shape[0] > 1:
+            return attn_mask.index_select(0, select_idx)
+        if attn_mask.dim() == 3:
+            if attn_mask.shape[0] > 1 and attn_mask.shape[0] % num_heads == 0:
+                bs_full = attn_mask.shape[0] // num_heads
+                view = attn_mask.view(
+                    bs_full, num_heads, attn_mask.shape[1], attn_mask.shape[2]
+                )
+                view = view.index_select(0, select_idx)
+                return view.reshape(-1, attn_mask.shape[1], attn_mask.shape[2])
+            if attn_mask.shape[0] > 1:
+                return attn_mask.index_select(0, select_idx)
+        if attn_mask.dim() == 4 and attn_mask.shape[0] > 1:
+            return attn_mask.index_select(0, select_idx)
+        return attn_mask
+
+    @staticmethod
     def _mha_with_static_kv(
         mha,
         query: torch.Tensor,
         static_k: torch.Tensor,
         static_v: torch.Tensor,
+        attn_mask: Optional[torch.Tensor] = None,
         key_padding_mask: Optional[torch.Tensor] = None,
     ):
         if mha.add_zero_attn or mha.bias_k is not None or mha.bias_v is not None:
@@ -388,12 +538,30 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
         bs = query.shape[0]
         src_len = static_k.shape[2]
 
-        attn_mask = None
-        if key_padding_mask is not None:
-            attn_mask = torch.zeros(
-                (bs, 1, 1, src_len), dtype=q.dtype, device=q.device
+        merged_mask = None
+        if attn_mask is not None:
+            user_mask = RoPETransformerDecoderLayer._shape_step_attn_mask(
+                attn_mask=attn_mask,
+                bs=bs,
+                num_heads=mha.num_heads,
+                src_len=src_len,
+                attn_dtype=q.dtype,
+                device=q.device,
             )
-            attn_mask = attn_mask.masked_fill(
+            if user_mask.dtype == torch.bool:
+                merged_mask = torch.zeros(
+                    (bs, 1, 1, src_len), dtype=q.dtype, device=q.device
+                )
+                merged_mask = merged_mask.masked_fill(user_mask, float("-inf"))
+            else:
+                merged_mask = user_mask
+
+        if key_padding_mask is not None:
+            if merged_mask is None:
+                merged_mask = torch.zeros(
+                    (bs, 1, 1, src_len), dtype=q.dtype, device=q.device
+                )
+            merged_mask = merged_mask.masked_fill(
                 key_padding_mask[:, None, None, :], float("-inf")
             )
 
@@ -401,7 +569,7 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
             q,
             static_k,
             static_v,
-            attn_mask=attn_mask,
+            attn_mask=merged_mask,
             dropout_p=0.0,
             is_causal=False,
         )
@@ -500,6 +668,8 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
         self_cache,
         memory_k: torch.Tensor,
         memory_v: torch.Tensor,
+        sa_attn_mask: Optional[torch.Tensor] = None,
+        ca_attn_mask: Optional[torch.Tensor] = None,
         memory_key_padding_mask: Optional[torch.Tensor] = None,
         step_idx: Optional[int] = None,
     ):
@@ -519,6 +689,7 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
             sa_out, self_cache_out = self.self_attn.forward_kv_cache(
                 sa_in,
                 kv_cache=self_cache,
+                attn_mask=sa_attn_mask,
                 key_padding_mask=None,
                 step_idx=step_idx,
             )
@@ -530,6 +701,7 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
                 query=x2,
                 static_k=memory_k,
                 static_v=memory_v,
+                attn_mask=ca_attn_mask,
                 key_padding_mask=memory_key_padding_mask,
             )
             x = x + self.dropout2(ca_out)
@@ -539,6 +711,7 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
             sa_out, self_cache_out = self.self_attn.forward_kv_cache(
                 sa_in,
                 kv_cache=self_cache,
+                attn_mask=sa_attn_mask,
                 key_padding_mask=None,
                 step_idx=step_idx,
             )
@@ -549,6 +722,7 @@ class RoPETransformerDecoderLayer(torch.nn.Module):
                 query=x,
                 static_k=memory_k,
                 static_v=memory_v,
+                attn_mask=ca_attn_mask,
                 key_padding_mask=memory_key_padding_mask,
             )
             x = self.norm2(x + self.dropout2(ca_out))
@@ -609,6 +783,8 @@ class RoPETransformerDecoder(torch.nn.Module):
         tgt: torch.Tensor,
         self_cache,
         memory_cache,
+        sa_attn_mask: Optional[torch.Tensor] = None,
+        ca_attn_mask: Optional[torch.Tensor] = None,
         memory_key_padding_mask: Optional[torch.Tensor] = None,
         memory_select_idx: Optional[torch.Tensor] = None,
         step_idx: Optional[int] = None,
@@ -627,11 +803,19 @@ class RoPETransformerDecoder(torch.nn.Module):
             else:
                 mem_pad = memory_key_padding_mask
 
+            layer_sa_mask = layer._select_step_attn_mask(
+                sa_attn_mask, memory_select_idx, layer.self_attn.num_heads
+            )
+            layer_ca_mask = layer._select_step_attn_mask(
+                ca_attn_mask, memory_select_idx, layer.self_attn.num_heads
+            )
             output, layer_cache = layer.forward_kv_cache(
                 tgt=output,
                 self_cache=self_cache[layer_idx],
                 memory_k=mem_k,
                 memory_v=mem_v,
+                sa_attn_mask=layer_sa_mask,
+                ca_attn_mask=layer_ca_mask,
                 memory_key_padding_mask=mem_pad,
                 step_idx=step_idx,
             )
