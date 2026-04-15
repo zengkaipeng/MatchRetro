@@ -21,6 +21,39 @@ from utils.data_utils import fix_seed, load_inference_data
 from utils.inference_tools import beam_search_expalign, beam_search_ualign
 
 
+def _is_cuda_oom_error(exc):
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    if isinstance(exc, RuntimeError):
+        return "out of memory" in str(exc).lower()
+    return False
+
+
+def _normalize_raw_info_list(raw_info_list):
+    normalized = []
+    for info in raw_info_list:
+        if hasattr(info, "to_dict"):
+            normalized.append(info.to_dict())
+        elif isinstance(info, dict):
+            normalized.append(dict(info))
+        else:
+            normalized.append(info)
+    return normalized
+
+
+def _extract_product_infos(raw_info_list):
+    products = []
+    for info in raw_info_list:
+        query = None
+        if hasattr(info, "get"):
+            query = info.get("reactants>reagents>production", None)
+        if isinstance(query, str) and ">>" in query:
+            products.append(query.split(">>", 1)[1].strip())
+        else:
+            products.append(None)
+    return products
+
+
 def rerank(predictions):
     logits = {}
     for prediction in predictions:
@@ -185,38 +218,63 @@ if __name__ == "__main__":
     os.makedirs(args.output_dir, exist_ok=True)
     out_name = os.path.join(args.output_dir, f"{si}-{ei}.json")
 
-    for batch in tqdm(loader):
-        if args.model_type == "expalign":
-            data, st, atom_syms, rinfo = batch
-            answers = beam_search_expalign(
-                model=model,
-                prod=data,
-                start_tokens=st,
-                atom_symbols=atom_syms,
-                device=device,
-                tokenizer=tokenizer,
-                beam_size=args.beam_size,
-                beam_token=args.beam_token,
-                beam_match=args.beam_match,
-                max_len=args.max_len,
-                end_token="<END>",
-                pad_token="<PAD>",
-                use_kv_cache=not args.disable_kv_cache,
+    for batch_id, batch in enumerate(tqdm(loader)):
+        try:
+            if args.model_type == "expalign":
+                data, st, atom_syms, rinfo = batch
+                answers = beam_search_expalign(
+                    model=model,
+                    prod=data,
+                    start_tokens=st,
+                    atom_symbols=atom_syms,
+                    device=device,
+                    tokenizer=tokenizer,
+                    beam_size=args.beam_size,
+                    beam_token=args.beam_token,
+                    beam_match=args.beam_match,
+                    max_len=args.max_len,
+                    end_token="<END>",
+                    pad_token="<PAD>",
+                    use_kv_cache=not args.disable_kv_cache,
+                )
+            else:
+                data, st, rinfo = batch
+                answers = beam_search_ualign(
+                    model=model,
+                    prod=data,
+                    start_tokens=st,
+                    device=device,
+                    tokenizer=tokenizer,
+                    beam_size=args.beam_size,
+                    max_len=args.max_len,
+                    end_token="<END>",
+                    pad_token="<PAD>",
+                    use_kv_cache=not args.disable_kv_cache,
+                )
+        except Exception as exc:
+            if not _is_cuda_oom_error(exc):
+                raise
+
+            fail_infos = _normalize_raw_info_list(rinfo)
+            fail_products = _extract_product_infos(fail_infos)
+            fail_path = os.path.join(args.output_dir, f"{si}-{ei}_oom_batch.json")
+            fail_ctx = {
+                "args": args.__dict__,
+                "batch_id": batch_id,
+                "products": fail_products,
+                "raw_info_batch": fail_infos,
+            }
+            with open(fail_path, "w") as fout:
+                json.dump(fail_ctx, fout, indent=4, ensure_ascii=False)
+
+            print(
+                "[FATAL] CUDA OOM remains after KV-cache fallback. "
+                f"Batch raw info written to {fail_path}"
             )
-        else:
-            data, st, rinfo = batch
-            answers = beam_search_ualign(
-                model=model,
-                prod=data,
-                start_tokens=st,
-                device=device,
-                tokenizer=tokenizer,
-                beam_size=args.beam_size,
-                max_len=args.max_len,
-                end_token="<END>",
-                pad_token="<PAD>",
-                use_kv_cache=not args.disable_kv_cache,
-            )
+            print("[FATAL] Product list for manual verification:")
+            for prod in fail_products:
+                print(prod)
+            raise SystemExit(1) from exc
 
         assert len(answers) % args.aug_time == 0, "aug error"
         for i in range(0, len(answers), args.aug_time):

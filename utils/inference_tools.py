@@ -1,5 +1,6 @@
 import torch
 import math
+import gc
 
 
 def _is_cuda_oom_error(exc):
@@ -10,14 +11,31 @@ def _is_cuda_oom_error(exc):
     return False
 
 
+def _cleanup_after_cuda_oom(device):
+    gc.collect()
+    if device.type == "cuda":
+        try:
+            torch.cuda.synchronize(device)
+        except Exception:
+            pass
+        torch.cuda.empty_cache()
+        try:
+            torch.cuda.ipc_collect()
+        except Exception:
+            pass
+
+
 def _run_with_kv_cache_fallback(run_fn, device, use_kv_cache):
+    need_retry_without_kv = False
     try:
         return run_fn(use_kv_cache=use_kv_cache)
     except Exception as exc:
         if not use_kv_cache or not _is_cuda_oom_error(exc):
             raise
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+        need_retry_without_kv = True
+
+    if need_retry_without_kv:
+        _cleanup_after_cuda_oom(device)
         print(
             "[WARN] CUDA OOM with KV cache enabled during inference; "
             "retrying this batch with use_kv_cache=False."
