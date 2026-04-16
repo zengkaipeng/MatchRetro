@@ -3,6 +3,7 @@ import json
 import os
 import pickle
 import time
+from contextlib import nullcontext
 
 import pandas
 import torch
@@ -12,6 +13,7 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
 from model.ualign import UAlign
+from utils.ema import create_ema_wrapper
 from utils.Dataset import RetroDataset2D, col_fn_retro
 from utils.data_utils import (
     fix_seed,
@@ -53,7 +55,7 @@ def _read_rxn_class(df):
     return df["class"].astype(int).tolist()
 
 
-def main_worker(args, tokenizer, model_arch):
+def main_worker(args, tokenizer, model_arch, ema_config):
     print("[INFO] Starting torchrun worker")
     device, verbose = init_distributed_from_env(args)
     show_progress = verbose and (not args.scilence)
@@ -126,6 +128,11 @@ def main_worker(args, tokenizer, model_arch):
             weight = torch.load(args.checkpoint, map_location=device)
             model.load_state_dict(weight, strict=args.strict_load)
 
+        if args.use_ema:
+            ema_wrapper = create_ema_wrapper(model, ema_config)
+        else:
+            ema_wrapper = None
+
         model = torch.nn.parallel.DistributedDataParallel(
             model,
             device_ids=[worker_idx],
@@ -141,6 +148,7 @@ def main_worker(args, tokenizer, model_arch):
         log_info = {
             "args": args.__dict__,
             "model_arch": model_arch,
+            "ema_config": ema_config,
             "train_loss": [],
             "valid_metric": [],
             "test_metric": [],
@@ -168,53 +176,59 @@ def main_worker(args, tokenizer, model_arch):
                 warmup=(ep < args.warmup),
                 verbose=show_progress,
                 grad_accum_steps=args.grad_accum_steps,
+                ema_wrapper=ema_wrapper,
             )
-            valid_results = eval_g2s_ddp(
-                loader=valid_loader,
-                model=model,
-                device=device,
-                tokenizer=tokenizer,
-                pad_token="<PAD>",
-                end_token="<END>",
-                unk_token="<UNK>",
-                verbose=show_progress,
+            ema_ctx = (
+                ema_wrapper.apply_ema_weights()
+                if ema_wrapper is not None else nullcontext()
             )
-            test_results = eval_g2s_ddp(
-                loader=test_loader,
-                model=model,
-                device=device,
-                tokenizer=tokenizer,
-                pad_token="<PAD>",
-                end_token="<END>",
-                unk_token="<UNK>",
-                verbose=show_progress,
-            )
+            with ema_ctx:
+                valid_results = eval_g2s_ddp(
+                    loader=valid_loader,
+                    model=model,
+                    device=device,
+                    tokenizer=tokenizer,
+                    pad_token="<PAD>",
+                    end_token="<END>",
+                    unk_token="<UNK>",
+                    verbose=show_progress,
+                )
+                test_results = eval_g2s_ddp(
+                    loader=test_loader,
+                    model=model,
+                    device=device,
+                    tokenizer=tokenizer,
+                    pad_token="<PAD>",
+                    end_token="<END>",
+                    unk_token="<UNK>",
+                    verbose=show_progress,
+                )
 
-            torch_dist.barrier()
-            loss.all_reduct(device)
-            valid_results.all_reduct(device)
-            test_results.all_reduct(device)
+                torch_dist.barrier()
+                loss.all_reduct(device)
+                valid_results.all_reduct(device)
+                test_results.all_reduct(device)
 
-            log_info["train_loss"].append(loss.get_all_value_dict())
-            log_info["valid_metric"].append(valid_results.get_all_value_dict())
-            log_info["test_metric"].append(test_results.get_all_value_dict())
+                log_info["train_loss"].append(loss.get_all_value_dict())
+                log_info["valid_metric"].append(valid_results.get_all_value_dict())
+                log_info["test_metric"].append(test_results.get_all_value_dict())
 
-            if ep >= args.warmup:
-                lr_scher.step()
+                if ep >= args.warmup:
+                    lr_scher.step()
+                    if verbose:
+                        print("[INFO] last_lr:", lr_scher.get_last_lr())
+
                 if verbose:
-                    print("[INFO] last_lr:", lr_scher.get_last_lr())
+                    print("[TRAIN]", log_info["train_loss"][-1])
+                    print("[VALID]", log_info["valid_metric"][-1])
+                    print("[TEST]", log_info["test_metric"][-1])
+                    with open(log_dir, "w") as fout:
+                        json.dump(log_info, fout, indent=4)
 
-            if verbose:
-                print("[TRAIN]", log_info["train_loss"][-1])
-                print("[VALID]", log_info["valid_metric"][-1])
-                print("[TEST]", log_info["test_metric"][-1])
-                with open(log_dir, "w") as fout:
-                    json.dump(log_info, fout, indent=4)
-
-                valid_acc = log_info["valid_metric"][-1]["trans_acc"]
-                if best_cov is None or valid_acc > best_cov:
-                    best_cov, best_ep = valid_acc, ep
-                    torch.save(model.module.state_dict(), model_dir)
+                    valid_acc = log_info["valid_metric"][-1]["trans_acc"]
+                    if best_cov is None or valid_acc > best_cov:
+                        best_cov, best_ep = valid_acc, ep
+                        torch.save(model.module.state_dict(), model_dir)
 
             for k, v in log_info["valid_metric"][-1].items():
                 if v > metric_best_val[k]:
@@ -333,6 +347,17 @@ if __name__ == "__main__":
         action="store_true",
         help="disable tqdm progress bars while keeping epoch/final summaries",
     )
+    parser.add_argument(
+        "--use_ema",
+        action="store_true",
+        help="evaluate/save with EMA weights during Stage-II training",
+    )
+    parser.add_argument(
+        "--ema_config",
+        type=str,
+        default="",
+        help="json file containing EMA config",
+    )
     parser.add_argument("--local_rank", "--local-rank", default=-1, type=int)
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
@@ -358,5 +383,13 @@ if __name__ == "__main__":
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
 
+    if args.use_ema:
+        if args.ema_config == "":
+            raise ValueError("--use_ema requires --ema_config")
+        with open(args.ema_config) as fin:
+            ema_config = json.load(fin)
+    else:
+        ema_config = None
+
     fix_seed(args.seed)
-    main_worker(args, tokenizer, model_arch)
+    main_worker(args, tokenizer, model_arch, ema_config)

@@ -12,7 +12,8 @@ from .common import (
 
 def train_g2s_ddp(
     loader, model, optimizer, device, tokenizer, unk='<UNK>',
-    pad_token='<PAD>',  warmup=False, verbose=False, grad_accum_steps=1
+    pad_token='<PAD>',  warmup=False, verbose=False, grad_accum_steps=1,
+    ema_wrapper=None
 ):
     if grad_accum_steps < 1:
         raise ValueError("grad_accum_steps should be >= 1")
@@ -56,6 +57,8 @@ def train_g2s_ddp(
         (loss / accum_steps).backward()
         if (step % accum_steps == 0) or (step == total_len):
             optimizer.step()
+            if ema_wrapper is not None:
+                ema_wrapper.update()
             optimizer.zero_grad()
         losses.update(loss.item())
 

@@ -12,7 +12,8 @@ from ..tensor_utils import generate_tgt_mask
 
 def train_g2s(
     loader, model, optimizer, device, tokenizer, verbose=True,
-    warmup=False, pad="<PAD>", unk='<UNK>', grad_accum_steps=1
+    warmup=False, pad="<PAD>", unk='<UNK>', grad_accum_steps=1,
+    ema_wrapper=None
 ):
     if grad_accum_steps < 1:
         raise ValueError("grad_accum_steps should be >= 1")
@@ -47,6 +48,8 @@ def train_g2s(
         (loss / accum_steps).backward()
         if (step % accum_steps == 0) or (step == total_steps):
             optimizer.step()
+            if ema_wrapper is not None:
+                ema_wrapper.update()
             optimizer.zero_grad()
         train_loss.append(loss.item())
 

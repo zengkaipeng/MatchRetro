@@ -3,6 +3,7 @@ import json
 import os
 import pickle
 import time
+from contextlib import nullcontext
 
 import pandas
 import torch
@@ -10,6 +11,7 @@ from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 
 from model.expalign import ExpAlign
+from utils.ema import create_ema_wrapper
 from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
 from utils.data_utils import (
     should_early_stop_by_best_epoch, fix_seed, load_tokenizer_from_json
@@ -120,6 +122,17 @@ if __name__ == "__main__":
         "--log_name", type=str, default="",
         help="custom log folder name (defaults to timestamp)"
     )
+    parser.add_argument(
+        "--use_ema",
+        action="store_true",
+        help="evaluate/save with EMA weights during Stage-II training",
+    )
+    parser.add_argument(
+        "--ema_config",
+        type=str,
+        default="",
+        help="json file containing EMA config",
+    )
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
     print(args)
@@ -201,6 +214,16 @@ if __name__ == "__main__":
         weight = torch.load(args.checkpoint, map_location=device)
         model.load_state_dict(weight, strict=args.strict_load)
 
+    if args.use_ema:
+        if args.ema_config == "":
+            raise ValueError("--use_ema requires --ema_config")
+        with open(args.ema_config) as fin:
+            ema_config = json.load(fin)
+        ema_wrapper = create_ema_wrapper(model, ema_config)
+    else:
+        ema_config = None
+        ema_wrapper = None
+
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
 
@@ -219,6 +242,7 @@ if __name__ == "__main__":
     log_info = {
         "args": args.__dict__,
         "model_arch": model_arch,
+        "ema_config": ema_config,
         "train_loss": [],
         "valid_metric": [],
         "test_metric": [],
@@ -243,49 +267,55 @@ if __name__ == "__main__":
             match_weight=args.match_weight,
             warmup=(ep < args.warmup),
             grad_accum_steps=args.grad_accum_steps,
+            ema_wrapper=ema_wrapper,
         )
         log_info["train_loss"].append(loss)
 
-        valid_metric = eval_expalign_stage2(
-            loader=val_loader,
-            model=model,
-            tokenizer=tokenizer,
-            pad="<PAD>",
-            end="<END>",
-            device=device,
-            unk="<UNK>",
+        ema_ctx = (
+            ema_wrapper.apply_ema_weights()
+            if ema_wrapper is not None else nullcontext()
         )
-        test_metric = eval_expalign_stage2(
-            loader=test_loader,
-            model=model,
-            tokenizer=tokenizer,
-            pad="<PAD>",
-            end="<END>",
-            device=device,
-            unk="<UNK>",
-        )
-        log_info["valid_metric"].append(valid_metric)
-        log_info["test_metric"].append(test_metric)
+        with ema_ctx:
+            valid_metric = eval_expalign_stage2(
+                loader=val_loader,
+                model=model,
+                tokenizer=tokenizer,
+                pad="<PAD>",
+                end="<END>",
+                device=device,
+                unk="<UNK>",
+            )
+            test_metric = eval_expalign_stage2(
+                loader=test_loader,
+                model=model,
+                tokenizer=tokenizer,
+                pad="<PAD>",
+                end="<END>",
+                device=device,
+                unk="<UNK>",
+            )
+            log_info["valid_metric"].append(valid_metric)
+            log_info["test_metric"].append(test_metric)
 
-        print("[TRAIN]", log_info["train_loss"][-1])
-        print("[VALID]", log_info["valid_metric"][-1])
-        print("[TEST]", log_info["test_metric"][-1])
+            print("[TRAIN]", log_info["train_loss"][-1])
+            print("[VALID]", log_info["valid_metric"][-1])
+            print("[TEST]", log_info["test_metric"][-1])
 
-        if ep >= args.warmup:
-            lr_scher.step()
-            print("[Lr]", lr_scher.get_last_lr())
+            if ep >= args.warmup:
+                lr_scher.step()
+                print("[Lr]", lr_scher.get_last_lr())
 
-        with open(log_dir, "w") as fout:
-            json.dump(log_info, fout, indent=4)
+            with open(log_dir, "w") as fout:
+                json.dump(log_info, fout, indent=4)
 
-        for k, v in valid_metric.items():
-            if v > metric_best_val[k]:
-                metric_best_val[k] = v
-                metric_best_ep[k] = ep
+            for k, v in valid_metric.items():
+                if v > metric_best_val[k]:
+                    metric_best_val[k] = v
+                    metric_best_ep[k] = ep
 
-        if best_overall is None or valid_metric["overall_acc"] > best_overall:
-            best_overall, best_ep = valid_metric["overall_acc"], ep
-            torch.save(model.state_dict(), model_dir)
+            if best_overall is None or valid_metric["overall_acc"] > best_overall:
+                best_overall, best_ep = valid_metric["overall_acc"], ep
+                torch.save(model.state_dict(), model_dir)
 
         if (
             args.early_stop >= 5

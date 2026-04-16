@@ -362,7 +362,7 @@ def eval_expalign_ae(
 def train_expalign_stage2(
     loader, model, optimizer, device, tokenizer, cls_weight=1.0,
     match_weight=1.0, verbose=True, warmup=False, pad="<PAD>", unk="<UNK>",
-    grad_accum_steps=1
+    grad_accum_steps=1, ema_wrapper=None
 ):
     if grad_accum_steps < 1:
         raise ValueError("grad_accum_steps should be >= 1")
@@ -424,6 +424,8 @@ def train_expalign_stage2(
         (loss / accum_steps).backward()
         if (step % accum_steps == 0) or (step == total_steps):
             optimizer.step()
+            if ema_wrapper is not None:
+                ema_wrapper.update()
             optimizer.zero_grad()
         total_losses.append(loss.item())
         token_losses.append(token_loss.item())
