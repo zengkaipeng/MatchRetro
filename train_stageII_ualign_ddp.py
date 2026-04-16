@@ -56,10 +56,12 @@ def _read_rxn_class(df):
 
 
 def main_worker(args, tokenizer, model_arch, ema_config):
-    print("[INFO] Starting torchrun worker")
     device, verbose = init_distributed_from_env(args)
+    print(f"[INFO][local_rank={args.local_rank}] Starting torchrun worker")
     show_progress = verbose and (not args.scilence)
     worker_idx = args.local_rank
+    if verbose:
+        print(args)
 
     try:
         run_name = resolve_shared_run_name(args.log_name)
@@ -361,8 +363,6 @@ if __name__ == "__main__":
     parser.add_argument("--local_rank", "--local-rank", default=-1, type=int)
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
-    print(args)
-
     with open(args.model_arch_path) as fin:
         model_arch = json.load(fin)
     use_rxn_class = model_arch.get("n_class", None) is not None
