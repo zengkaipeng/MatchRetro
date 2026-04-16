@@ -1,0 +1,8 @@
+{
+    "decay": 0.9999,
+    "schedule": "cosine_ramp",
+    "step_start": 0,
+    "step_upper": 20000,
+    "min_scale": 0.0,
+    "max_scale": 1.0
+}

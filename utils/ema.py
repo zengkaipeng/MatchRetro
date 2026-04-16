@@ -12,20 +12,10 @@ def build_ema_scheduler_from_config(
     if config is None:
         return None
 
-    if "step_upper" not in config:
-        return None
-
     schedule = config.get("schedule", "cosine_ramp")
-    step_start = int(config.get("step_start", 0))
-    step_upper = int(config["step_upper"])
     min_scale = float(config.get("min_scale", 0.0))
     max_scale = float(config.get("max_scale", 1.0))
 
-    if step_upper <= step_start:
-        raise ValueError(
-            f"EMA scheduler requires step_upper > step_start, got "
-            f"{step_upper} <= {step_start}"
-        )
     if not (0.0 <= min_scale <= max_scale):
         raise ValueError(
             "EMA scheduler requires 0 <= min_scale <= max_scale, got "
@@ -34,6 +24,20 @@ def build_ema_scheduler_from_config(
 
     def _constant(_step: int) -> float:
         return max_scale
+
+    if schedule in {"constant", "const"}:
+        return _constant
+
+    if "step_upper" not in config:
+        return None
+
+    step_start = int(config.get("step_start", 0))
+    step_upper = int(config["step_upper"])
+    if step_upper <= step_start:
+        raise ValueError(
+            f"EMA scheduler requires step_upper > step_start, got "
+            f"{step_upper} <= {step_start}"
+        )
 
     def _linear(step: int) -> float:
         if step < step_start:
@@ -53,8 +57,6 @@ def build_ema_scheduler_from_config(
             1 - math.cos(math.pi * alpha)
         )
 
-    if schedule in {"constant", "const"}:
-        return _constant
     if schedule in {"linear", "linear_ramp"}:
         return _linear
     if schedule in {"cosine", "cosine_ramp"}:
