@@ -1,10 +1,8 @@
 import argparse
 import json
-import math
 import pickle
 
 import torch
-from rdkit import Chem
 from torch.utils.data import DataLoader
 
 from model.expalign import ExpAlign
@@ -14,27 +12,9 @@ from utils.Dataset import (
     col_fn_Inference,
     col_fn_Inference_expalign,
 )
-from utils.chemistry_parse import cano_mol
 from utils.data_utils import fix_seed
 from utils.inference_tools import beam_search_expalign, beam_search_ualign
-
-
-def merge_predictions(predictions, canonicalize=True):
-    logits = {}
-    for prediction in predictions:
-        sms, logs = prediction["answer"], prediction["logits"]
-        for idx, smi in enumerate(sms):
-            if canonicalize:
-                mol = Chem.MolFromSmiles(smi)
-                if mol is None:
-                    continue
-                smi = cano_mol(mol)
-            logits[smi] = logits.get(smi, 0.0) + math.exp(logs[idx])
-
-    logits = {k: math.log(v + 1e-30) for k, v in logits.items()}
-    pred = sorted(list(logits.keys()), key=lambda x: -logits[x])
-    scor = [logits[x] for x in pred]
-    return {"answer": pred, "logits": scor}
+from utils.rerank import rerank_predictions
 
 
 if __name__ == "__main__":
@@ -129,6 +109,23 @@ if __name__ == "__main__":
         type=str,
         default="",
         help="optional json path to save output",
+    )
+    parser.add_argument(
+        "--rank_compute",
+        type=str,
+        default="log_logits",
+        choices=["log_logits", "ensemble"],
+        help=(
+            "how to combine augmented predictions: "
+            "log_logits sums probabilities, ensemble uses reciprocal-rank "
+            "voting after per-augmentation canonical merging"
+        ),
+    )
+    parser.add_argument(
+        "--score_alpha",
+        type=float,
+        default=0.1,
+        help="alpha used by ensemble reciprocal-rank scoring",
     )
     args = parser.parse_args()
     print(args)
@@ -230,7 +227,12 @@ if __name__ == "__main__":
             f"{len(answers)} vs aug_time={args.aug_time}"
         )
 
-    merged = merge_predictions(answers, canonicalize=not args.org_output)
+    merged = rerank_predictions(
+        answers,
+        rank_compute=args.rank_compute,
+        canonicalize=not args.org_output,
+        score_alpha=args.score_alpha,
+    )
     result = {
         "args": args.__dict__,
         "product_smiles": args.product_smiles,

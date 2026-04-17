@@ -1,11 +1,9 @@
 import argparse
 import json
-import math
 import os
 import pickle
 
 import torch
-from rdkit import Chem
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
@@ -16,9 +14,9 @@ from utils.Dataset import (
     col_fn_Inference,
     col_fn_Inference_expalign,
 )
-from utils.chemistry_parse import cano_mol
 from utils.data_utils import fix_seed, load_inference_data
 from utils.inference_tools import beam_search_expalign, beam_search_ualign
+from utils.rerank import rerank_predictions
 
 
 def _is_cuda_oom_error(exc):
@@ -52,22 +50,6 @@ def _extract_product_infos(raw_info_list):
         else:
             products.append(None)
     return products
-
-
-def rerank(predictions):
-    logits = {}
-    for prediction in predictions:
-        sms, logs = prediction["answer"], prediction["logits"]
-        for idx, v in enumerate(sms):
-            mol = Chem.MolFromSmiles(v)
-            if mol is not None:
-                out_s = cano_mol(mol)
-                logits[out_s] = logits.get(out_s, 0) + math.exp(logs[idx])
-
-    logits = {k: math.log(v + 1e-30) for k, v in logits.items()}
-    pred = sorted(list(logits.keys()), key=lambda x: -logits[x])
-    scor = [logits[x] for x in pred]
-    return {"answer": pred, "logits": scor}
 
 
 if __name__ == "__main__":
@@ -153,6 +135,23 @@ if __name__ == "__main__":
     parser.add_argument(
         "--write_every", type=int, default=1000,
         help="flush interval for saving intermediate results"
+    )
+    parser.add_argument(
+        "--rank_compute",
+        type=str,
+        default="log_logits",
+        choices=["log_logits", "ensemble"],
+        help=(
+            "how to combine augmented predictions: "
+            "log_logits sums probabilities, ensemble uses reciprocal-rank "
+            "voting after per-augmentation canonical merging"
+        ),
+    )
+    parser.add_argument(
+        "--score_alpha",
+        type=float,
+        default=0.1,
+        help="alpha used by ensemble reciprocal-rank scoring",
     )
     args = parser.parse_args()
     print(args)
@@ -279,7 +278,12 @@ if __name__ == "__main__":
         assert len(answers) % args.aug_time == 0, "aug error"
         for i in range(0, len(answers), args.aug_time):
             tid = i // args.aug_time
-            preds = rerank(answers[i: i + args.aug_time])
+            preds = rerank_predictions(
+                answers[i: i + args.aug_time],
+                rank_compute=args.rank_compute,
+                canonicalize=True,
+                score_alpha=args.score_alpha,
+            )
             out_infos.append({
                 "query": rinfo[tid]["reactants>reagents>production"],
                 "idx": rinfo[tid]["id"],
