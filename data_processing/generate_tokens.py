@@ -12,6 +12,10 @@ if str(ROOT) not in sys.path:
 
 from utils.tokenlizer import smi_tokenizer
 
+EXTRA_RING_TOKENS = {str(i) for i in range(1, 10)} | {
+    f"%{i}" for i in range(10, 20)
+}
+
 
 def _load_smiles_list(json_path: str):
     with open(json_path, "r") as fin:
@@ -111,6 +115,7 @@ def main():
             token_set.update(smi_tokenizer(smi))
 
     token_set.add(".")
+    token_set.update(EXTRA_RING_TOKENS)
     tokens = sorted(list(token_set))
     token_to_symbols = {tok: _infer_atom_info(tok) for tok in tokens}
 
