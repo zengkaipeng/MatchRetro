@@ -7,3 +7,6 @@ data_processing/uspto_full_datacheck.py
 debug_data/
 run_scripts/
 results/
+temp.txt
+debug_data/uspto_mit_datacheck/
+data_processing/uspto_mit_datacheck.py
