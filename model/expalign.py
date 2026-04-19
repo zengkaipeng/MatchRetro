@@ -854,6 +854,9 @@ class ExpAlign(torch.nn.Module):
                 break
 
             dead = torch.logical_not(alive)
+            # Keep beam candidates as lightweight metadata until after top-k.
+            # These arrays describe "which prefix row survives" plus the token /
+            # position / occupancy update that should be appended to it.
             cand_base_row, cand_next_token, cand_next_pos = [], [], []
             bel_cand, log_cand, alive_cand, close_cand = [], [], [], []
             occ_base_row, occ_update_pos = [], []
@@ -917,6 +920,8 @@ class ExpAlign(torch.nn.Module):
             dup = min(token_logp.shape[-1], beam_token)
             top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
             alive_row = torch.where(alive)[0]
+            # Token expansion still fans out per beam here, but only as index
+            # metadata instead of duplicating full prefix tensors.
             tok_parent_row = alive_row[:, None].expand(-1, dup).reshape(-1)
             tok_cache_ref = torch.arange(n_alive, device=device)[:, None]
             tok_cache_ref = tok_cache_ref.expand(-1, dup).reshape(-1)
@@ -1021,6 +1026,9 @@ class ExpAlign(torch.nn.Module):
                     eq_rem = eq_mask[can_match]
                     rem_cache_ref = tok_cache_ref[rem_rows]
                     if use_kv_cache:
+                        # The cls stage consumes only the just-appended token,
+                        # so it can branch from the shared cache without
+                        # materializing the whole prefix again.
                         cache_rem = select_kv_cache(alive_cache, rem_cache_ref)
                         cls_query = self.word_emb(rem_token.unsqueeze(-1))
                         cls_out, _ = self.decoder.forward_kv_cache(
@@ -1099,6 +1107,8 @@ class ExpAlign(torch.nn.Module):
                     ref_mt = rem_cache_ref
                     if rem_rows.shape[0] > 0:
                         if use_kv_cache:
+                            # Matching also branches from the cls-stage hidden
+                            # state, so we only duplicate indices here.
                             match_hidden = cls_hidden
                             mem_mt = memory[bel_mt]
                             pair_feat = torch.cat(
@@ -1166,6 +1176,8 @@ class ExpAlign(torch.nn.Module):
             if use_kv_cache:
                 cache_ref = torch.cat(ref_cand, dim=0)
 
+            # Occupancy must be checked before pruning, so we materialize only
+            # that boolean state for all candidates here.
             occupied_cand = occupied[occ_base_row].clone()
             matched_cand = occ_update_pos >= 0
             if torch.any(matched_cand).item():
@@ -1213,6 +1225,7 @@ class ExpAlign(torch.nn.Module):
             if use_kv_cache:
                 cache_ref = cache_ref[topk_mask]
 
+            # Only the surviving beam needs real prefix tensors.
             res = torch.cat(
                 [res[cand_base_row], cand_next_token.unsqueeze(-1)], dim=-1
             )
