@@ -5,7 +5,6 @@ import torch
 from .decoder import (
     CachedTransformerDecoder,
     CachedTransformerDecoderLayer,
-    repeat_kv_cache,
     select_kv_cache,
 )
 from .encoder import GATBase, GTS
@@ -254,25 +253,25 @@ class UAlign(torch.nn.Module):
             if n_alive == 0:
                 break
 
+            cand_base_row, cand_next_token = [], []
+            bel_cand, log_cand = [], []
+            close_cand, alive_cand = [], []
+            cache_ref = []
+
             if n_dead > 0:
-                to_pad = torch.full(
-                    (n_dead, 1), padding_idx, dtype=torch.long, device=device
-                )
-                seq_cand = [torch.cat([res[dead], to_pad], dim=-1)]
-                bel_cand = [belong[dead]]
-                log_cand = [log_logits[dead]]
-                close_cand = [n_close[dead]]
-                alive_cand = [torch.zeros(n_dead, dtype=bool, device=device)]
+                dead_row = torch.where(dead)[0]
+                cand_base_row.append(dead_row)
+                cand_next_token.append(torch.full(
+                    (n_dead,), padding_idx, dtype=torch.long, device=device
+                ))
+                bel_cand.append(belong[dead_row])
+                log_cand.append(log_logits[dead_row])
+                close_cand.append(n_close[dead_row])
+                alive_cand.append(torch.zeros(n_dead, dtype=bool, device=device))
                 if use_kv_cache:
-                    cache_ref = [
+                    cache_ref.append(
                         torch.full((n_dead,), -1, dtype=torch.long, device=device)
-                    ]
-                else:
-                    cache_ref = []
-            else:
-                seq_cand, bel_cand, log_cand = [], [], []
-                close_cand, alive_cand = [], []
-                cache_ref = []
+                    )
 
             n_close_alive = n_close[alive]
             res_alive = res[alive]
@@ -298,34 +297,34 @@ class UAlign(torch.nn.Module):
             rc_out = torch.log_softmax(token_logits, dim=-1)
 
             dup = min(rc_out.shape[-1], beam)
-            res_alive = res_alive[:, None].repeat(1, dup, 1)
-            bel_alive = bel_alive[:, None].repeat(1, dup)
-            n_close_alive = n_close_alive[:, None].repeat(1, dup)
-
             top_res = torch.topk(rc_out, k=dup, dim=-1, largest=True)
-            log_alive = log_alive[:, None] + top_res.values
-            res_alive = torch.cat(
-                [res_alive, top_res.indices.unsqueeze(dim=-1)], dim=-1
+            alive_row = torch.where(alive)[0]
+            next_token = top_res.indices.reshape(-1)
+            cand_base_row.append(
+                alive_row[:, None].expand(-1, dup).reshape(-1)
             )
-            alive_alive = top_res.indices != end_idx
+            cand_next_token.append(next_token)
+            bel_cand.append(
+                bel_alive[:, None].expand(-1, dup).reshape(-1)
+            )
+            log_cand.append(
+                (log_alive[:, None] + top_res.values).reshape(-1)
+            )
             is_left = (top_res.indices == left_parenthesis_idx).long()
             is_right = (top_res.indices == right_parenthesis_idx).long()
-            n_close_alive = n_close_alive + is_left - is_right
-
-            seq_cand.append(res_alive.reshape((-1, res_alive.shape[-1])))
-            bel_cand.append(bel_alive.reshape(-1))
-            log_cand.append(log_alive.reshape(-1))
-            close_cand.append(n_close_alive.reshape(-1))
-            alive_cand.append(alive_alive.reshape(-1))
+            close_cand.append(
+                (n_close_alive[:, None] + is_left - is_right).reshape(-1)
+            )
+            alive_cand.append((next_token != end_idx))
             if use_kv_cache:
-                expanded_cache = repeat_kv_cache(alive_cache, dup)
                 cache_ref.append(
-                    torch.arange(
-                        0, alive_alive.numel(), dtype=torch.long, device=device
-                    )
+                    torch.arange(n_alive, device=device)[:, None]
+                    .expand(-1, dup)
+                    .reshape(-1)
                 )
 
-            res = torch.cat(seq_cand, dim=0)
+            cand_base_row = torch.cat(cand_base_row, dim=0)
+            cand_next_token = torch.cat(cand_next_token, dim=0)
             belong = torch.cat(bel_cand, dim=0)
             log_logits = torch.cat(log_cand, dim=0)
             n_close = torch.cat(close_cand, dim=0)
@@ -339,7 +338,8 @@ class UAlign(torch.nn.Module):
             sort_out = torch.sort(log_logits, descending=True)
             order = sort_out.indices
             log_logits = sort_out.values
-            res = res[order]
+            cand_base_row = cand_base_row[order]
+            cand_next_token = cand_next_token[order]
             belong = belong[order]
             n_close = n_close[order]
             alive = alive[order]
@@ -348,12 +348,17 @@ class UAlign(torch.nn.Module):
 
             topk_mask = generate_topk_mask(belong, bs, beam)
             log_logits = log_logits[topk_mask]
-            res = res[topk_mask]
+            cand_base_row = cand_base_row[topk_mask]
+            cand_next_token = cand_next_token[topk_mask]
             belong = belong[topk_mask]
             n_close = n_close[topk_mask]
             alive = alive[topk_mask]
             if use_kv_cache:
                 cache_ref = cache_ref[topk_mask]
+
+            res = torch.cat(
+                [res[cand_base_row], cand_next_token.unsqueeze(-1)], dim=-1
+            )
 
             if use_kv_cache:
                 if torch.any(alive).item():
@@ -363,7 +368,7 @@ class UAlign(torch.nn.Module):
                             "Invalid cache reference found for alive beam "
                             "candidate."
                         )
-                    alive_cache = select_kv_cache(expanded_cache, alive_cache_idx)
+                    alive_cache = select_kv_cache(alive_cache, alive_cache_idx)
                 else:
                     alive_cache = [None for _ in self.decoder.layers]
 
