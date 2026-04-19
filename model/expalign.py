@@ -181,6 +181,95 @@ class ExpAlign(torch.nn.Module):
             )
         return memory_cache, alive_cache, alive_hidden
 
+    def _replay_token_prefix_no_cache(
+        self,
+        res: torch.Tensor,
+        token_pos: torch.Tensor,
+        memory: torch.Tensor,
+        memory_padding: torch.Tensor,
+    ):
+        if res.shape != token_pos.shape:
+            raise ValueError(
+                "res and token_pos must have the same shape in prefix replay, "
+                f"got {tuple(res.shape)} vs {tuple(token_pos.shape)}"
+            )
+
+        memory_cache = self.decoder.build_memory_cache(memory)
+        replay_cache = [None for _ in self.decoder.layers]
+        replay_hidden = None
+        replay_idx = torch.arange(res.shape[0], device=res.device)
+        for step_idx in range(res.shape[1]):
+            replay_hidden, replay_cache = self._forward_token_step_kv(
+                token_ids=res[:, step_idx: step_idx + 1],
+                token_pos=token_pos[:, step_idx: step_idx + 1],
+                self_cache=replay_cache,
+                memory_cache=memory_cache,
+                memory_padding=memory_padding,
+                memory_select_idx=replay_idx,
+                step_idx=step_idx,
+            )
+        return memory_cache, replay_cache, replay_hidden
+
+    def _recompute_token_hidden_no_cache(
+        self,
+        memory: torch.Tensor,
+        res: torch.Tensor,
+        token_pos: torch.Tensor,
+        memory_padding: torch.Tensor,
+    ):
+        _, _, replay_hidden = self._replay_token_prefix_no_cache(
+            res=res,
+            token_pos=token_pos,
+            memory=memory,
+            memory_padding=memory_padding,
+        )
+        return replay_hidden
+
+    def _recompute_cls_hidden_no_cache(
+        self,
+        memory: torch.Tensor,
+        tgt: torch.Tensor,
+        token_pos: torch.Tensor,
+        memory_padding: torch.Tensor,
+    ):
+        if tgt.ndim != 2 or token_pos.ndim != 2:
+            raise ValueError(
+                "tgt and token_pos must be 2D tensors with shapes "
+                "[bs, tgt_len] and [bs, tgt_len - 1]"
+            )
+        if tgt.shape[0] != token_pos.shape[0]:
+            raise ValueError(
+                f"Batch size mismatch: tgt batch={tgt.shape[0]} "
+                f"vs token_pos batch={token_pos.shape[0]}"
+            )
+        if token_pos.shape[1] != tgt.shape[1] - 1:
+            raise ValueError(
+                f"token_pos shape must be [bs, tgt_len - 1], got "
+                f"{tuple(token_pos.shape)} for tgt shape {tuple(tgt.shape)}"
+            )
+        if tgt.shape[1] < 2:
+            raise ValueError(
+                "tgt length must be >= 2 for _recompute_cls_hidden_no_cache"
+            )
+
+        memory_cache, replay_cache, _ = self._replay_token_prefix_no_cache(
+            res=tgt[:, :-1],
+            token_pos=token_pos,
+            memory=memory,
+            memory_padding=memory_padding,
+        )
+        replay_idx = torch.arange(tgt.shape[0], device=tgt.device)
+        cls_query = self.word_emb(tgt[:, -1:])
+        cls_out, _ = self.decoder.forward_kv_cache(
+            tgt=cls_query,
+            self_cache=replay_cache,
+            memory_cache=memory_cache,
+            memory_key_padding_mask=memory_padding,
+            memory_select_idx=replay_idx,
+            step_idx=tgt.shape[1] - 1,
+        )
+        return cls_out[:, -1]
+
     def forward(
         self,
         G,
@@ -559,13 +648,13 @@ class ExpAlign(torch.nn.Module):
                     )
                 token_logits = self.out_layer(alive_hidden)
             else:
-                token_logits = self.decode_token_a_step(
+                token_hidden = self._recompute_token_hidden_no_cache(
                     memory=memory[alive_idx],
-                    tgt=res[alive_idx],
+                    res=res[alive_idx],
                     token_pos=token_pos[alive_idx],
                     memory_padding=memory_padding[alive_idx],
-                    tgt_mask=None,
                 )
+                token_logits = self.out_layer(token_hidden)
             token_logp = torch.log_softmax(token_logits, dim=-1)
             step_scores = token_logp.clone()
             cand_pos = torch.ones(
@@ -618,13 +707,13 @@ class ExpAlign(torch.nn.Module):
                         ],
                         dim=-1,
                     )
-                    cls_logits = self.decode_cls_a_step(
+                    cls_last_hidden = self._recompute_cls_hidden_no_cache(
                         memory=memory[alive_idx[cls_row]],
                         tgt=cls_tgt,
                         token_pos=token_pos[alive_idx[cls_row]],
                         memory_padding=memory_padding[alive_idx[cls_row]],
-                        tgt_mask=None,
                     )
+                    cls_logits = self.cls_layer(cls_last_hidden)
                 cls_prob = torch.softmax(cls_logits, dim=-1)
                 cls_no_match = cls_prob[:, 1] > 0.5
 
@@ -655,20 +744,18 @@ class ExpAlign(torch.nn.Module):
                         )
                         match_logits = self.matcher(pair_feat).squeeze(-1)
                     else:
-                        match_tgt = torch.cat(
+                        match_hidden = cls_last_hidden[match_mask]
+                        match_memory = memory[alive_idx[match_row]]
+                        pair_feat = torch.cat(
                             [
-                                res[alive_idx[match_row]],
-                                vocab_ids[match_col].unsqueeze(-1),
+                                match_hidden.unsqueeze(1).expand(
+                                    -1, match_memory.shape[1], -1
+                                ),
+                                match_memory,
                             ],
                             dim=-1,
                         )
-                        match_logits = self.decode_match_a_step(
-                            memory=memory[alive_idx[match_row]],
-                            tgt=match_tgt,
-                            token_pos=token_pos[alive_idx[match_row]],
-                            memory_padding=memory_padding[alive_idx[match_row]],
-                            tgt_mask=None,
-                        )
+                        match_logits = self.matcher(pair_feat).squeeze(-1)
                     eq_match = eq_mask[match_row, match_col]
                     if torch.any(torch.logical_not(torch.any(eq_match, dim=-1))):
                         raise RuntimeError(
@@ -903,13 +990,13 @@ class ExpAlign(torch.nn.Module):
                     )
                 token_logits = self.out_layer(alive_hidden)
             else:
-                token_logits = self.decode_token_a_step(
+                token_hidden = self._recompute_token_hidden_no_cache(
                     memory=memory[bel_alive],
-                    tgt=res_alive,
+                    res=res_alive,
                     token_pos=pos_alive,
                     memory_padding=memory_padding[bel_alive],
-                    tgt_mask=None,
                 )
+                token_logits = self.out_layer(token_hidden)
             token_logp = torch.log_softmax(token_logits, dim=-1)
             dup = min(token_logp.shape[-1], beam_token)
             top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
@@ -1055,13 +1142,13 @@ class ExpAlign(torch.nn.Module):
                         cls_hidden = cls_out[:, -1]
                         cls_logits = self.cls_layer(cls_hidden)
                     else:
-                        cls_logits = self.decode_cls_a_step(
+                        cls_hidden = self._recompute_cls_hidden_no_cache(
                             memory=memory[bel_rem],
                             tgt=res_rem,
                             token_pos=pos_rem[:, :-1],
                             memory_padding=memory_padding[bel_rem],
-                            tgt_mask=None,
                         )
+                        cls_logits = self.cls_layer(cls_hidden)
                     cls_logp = torch.log_softmax(cls_logits, dim=-1)
 
                     neg2_log = log_rem + cls_logp[:, 1]
@@ -1100,13 +1187,18 @@ class ExpAlign(torch.nn.Module):
                             )
                             match_logits = self.matcher(pair_feat).squeeze(-1)
                         else:
-                            match_logits = self.decode_match_a_step(
-                                memory=memory[bel_mt],
-                                tgt=res_mt,
-                                token_pos=pos_mt[:, :-1],
-                                memory_padding=memory_padding[bel_mt],
-                                tgt_mask=None,
+                            match_hidden = cls_hidden
+                            mem_mt = memory[bel_mt]
+                            pair_feat = torch.cat(
+                                [
+                                    match_hidden.unsqueeze(1).expand(
+                                        -1, mem_mt.shape[1], -1
+                                    ),
+                                    mem_mt,
+                                ],
+                                dim=-1,
                             )
+                            match_logits = self.matcher(pair_feat).squeeze(-1)
                         masked_match = match_logits.masked_fill(
                             torch.logical_not(eq_mt), float("-inf")
                         )

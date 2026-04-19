@@ -141,6 +141,27 @@ class UAlign(torch.nn.Module):
         )
         return out[:, -1], new_cache
 
+    def _recompute_last_hidden_no_cache(
+        self,
+        memory,
+        seq,
+        memory_padding,
+    ):
+        memory_cache = self.decoder.build_memory_cache(memory)
+        replay_cache = [None for _ in self.decoder.layers]
+        last_hidden = None
+        replay_idx = torch.arange(seq.shape[0], device=seq.device)
+        for step_idx in range(seq.shape[1]):
+            last_hidden, replay_cache = self._decode_last_step_kv(
+                token_ids=seq[:, step_idx: step_idx + 1],
+                step_idx=step_idx,
+                self_cache=replay_cache,
+                memory_cache=memory_cache,
+                memory_padding=memory_padding,
+                memory_select_idx=replay_idx,
+            )
+        return last_hidden
+
     @torch.no_grad()
     def decode_seq(
         self,
@@ -178,11 +199,12 @@ class UAlign(torch.nn.Module):
                 )
                 token_logits = self.out_layer(last_hidden)
             else:
-                token_logits = self.decode_a_step(
+                last_hidden = self._recompute_last_hidden_no_cache(
                     memory=memory[alive_idx],
                     seq=res[alive_idx],
-                    memory_key_padding_mask=memory_padding[alive_idx],
-                )[:, -1]
+                    memory_padding=memory_padding[alive_idx],
+                )
+                token_logits = self.out_layer(last_hidden)
             out = torch.log_softmax(token_logits, dim=-1)
             pred = torch.argmax(out, dim=-1)
             pred_log = out[torch.arange(pred.shape[0], device=device), pred]
@@ -289,11 +311,12 @@ class UAlign(torch.nn.Module):
                 )
                 token_logits = self.out_layer(last_hidden)
             else:
-                token_logits = self.decode_a_step(
+                last_hidden = self._recompute_last_hidden_no_cache(
                     memory=memory[bel_alive],
                     seq=res_alive,
-                    memory_key_padding_mask=memory_padding[bel_alive],
-                )[:, -1]
+                    memory_padding=memory_padding[bel_alive],
+                )
+                token_logits = self.out_layer(last_hidden)
             rc_out = torch.log_softmax(token_logits, dim=-1)
 
             dup = min(rc_out.shape[-1], beam)
