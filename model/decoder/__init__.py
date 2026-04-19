@@ -8,7 +8,6 @@ from .CachedTransDec import (
     CachedTransformerDecoder,
 )
 from .cache_utils import (
-    repeat_kv_cache,
     select_kv_cache,
 )
 
@@ -19,5 +18,4 @@ __all__ = [
     "CachedTransformerDecoderLayer",
     "CachedTransformerDecoder",
     "select_kv_cache",
-    "repeat_kv_cache",
 ]

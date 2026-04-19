@@ -25,14 +25,6 @@ def clear_map_number(smi):
     return canonical_smiles(Chem.MolToSmiles(mol))
 
 
-def cano_readd(x):
-    x = clear_map_number(x)
-    mol = Chem.MolFromSmiles(x)
-    for idx, atom in enumerate(mol.GetAtoms()):
-        atom.SetAtomMapNum(idx + 1)
-    return Chem.MolToSmiles(mol)
-
-
 def canonical_smiles(smi):
     """Canonicalize a SMILES without atom mapping"""
     mol = Chem.MolFromSmiles(smi)
@@ -115,16 +107,6 @@ def get_aligned_r_from_p(reac, prod, remove_am=True, return_reac_am=False):
     if return_reac_am:
         return aligned, ordered_reac_am_infos
     return aligned
-
-
-def remove_am_preserve_order(smi):
-    mol = Chem.MolFromSmiles(smi)
-    for x in mol.GetAtoms():
-        if x.HasProp('molAtomMapNumber'):
-            x.ClearProp('molAtomMapNumber')
-
-    Order = list(range(mol.GetNumAtoms()))
-    return Chem.MolToSmilesGivenOrder(mol, Order)
 
 
 def find_all_amap(smi):

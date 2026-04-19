@@ -25,21 +25,3 @@ def select_kv_cache(cache: KVCache, index: torch.Tensor) -> KVCache:
         out.append((key.index_select(0, index), value.index_select(0, index)))
     return out
 
-
-def repeat_kv_cache(cache: KVCache, repeat: int) -> KVCache:
-    if repeat <= 0:
-        raise ValueError(f"repeat must be positive, got {repeat}")
-    out: KVCache = []
-    for layer_cache in cache:
-        if layer_cache is None:
-            out.append(None)
-            continue
-        key, value = layer_cache
-        out.append(
-            (
-                key.repeat_interleave(repeat, dim=0),
-                value.repeat_interleave(repeat, dim=0),
-            )
-        )
-    return out
-

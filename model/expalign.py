@@ -409,46 +409,6 @@ class ExpAlign(torch.nn.Module):
         )
         return self.matcher(pair_feat).squeeze(-1)
 
-    def _decode_cls_hidden_a_step(
-        self,
-        memory,
-        tgt,
-        token_pos,
-        memory_padding=None,
-        tgt_mask=None,
-    ):
-        if tgt.ndim != 2 or token_pos.ndim != 2:
-            raise ValueError(
-                "tgt and token_pos must be 2D tensors with shapes "
-                "[bs, tgt_len] and [bs, tgt_len - 1]"
-            )
-        if tgt.shape[0] != token_pos.shape[0]:
-            raise ValueError(
-                f"Batch size mismatch: tgt batch={tgt.shape[0]} "
-                f"vs token_pos batch={token_pos.shape[0]}"
-            )
-        if token_pos.shape[1] != tgt.shape[1] - 1:
-            raise ValueError(
-                f"token_pos shape must be [bs, tgt_len - 1], got "
-                f"{tuple(token_pos.shape)} for tgt shape {tuple(tgt.shape)}"
-            )
-
-        seq = self.word_emb(tgt)
-        type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
-        posed_seq = torch.cat([seq[:, :-1] + type_emb, seq[:, -1:]], dim=1)
-        dec_out = self.decoder(
-            tgt=posed_seq,
-            memory=memory,
-            tgt_mask=tgt_mask,
-            memory_mask=None,
-            tgt_key_padding_mask=None,
-            memory_key_padding_mask=memory_padding,
-            sep_idx=None,
-        )
-        last_dec = dec_out[:, -1]
-        cls_logits = self.cls_layer(last_dec)
-        return cls_logits, last_dec
-
     def _get_last_atom_sym_idx(self, tokenizer, last_token_ids, device):
         token_list = last_token_ids.detach().cpu().tolist()
         atom_sym_idx = tokenizer.find_atom_sym_from_token_id_1d(token_list)
