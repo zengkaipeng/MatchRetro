@@ -5,7 +5,6 @@ import torch
 from .decoder import (
     RoPETransformerDecoder,
     RoPETransformerDecoderLayer,
-    repeat_kv_cache,
     select_kv_cache,
 )
 from .encoder import GATBase, GTS
@@ -914,99 +913,136 @@ class ExpAlign(torch.nn.Module):
             token_logp = torch.log_softmax(token_logits, dim=-1)
             dup = min(token_logp.shape[-1], beam_token)
             top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
-
-            res_tok = res_alive[:, None].repeat(1, dup, 1)
-            pos_tok = pos_alive[:, None].repeat(1, dup, 1)
-            bel_tok = bel_alive[:, None].repeat(1, dup)
-            log_tok = log_alive[:, None] + top_res.values
-            alive_tok = top_res.indices != end_idx
-            close_tok = close_alive[:, None].repeat(1, dup)
-            occ_tok = occ_alive[:, None].repeat(1, dup, 1)
-
-            res_tok = torch.cat([res_tok, top_res.indices.unsqueeze(-1)], dim=-1)
-            pos_tok = torch.cat(
-                [
-                    pos_tok,
-                    torch.ones(
-                        (pos_alive.shape[0], dup, 1),
-                        dtype=torch.long,
-                        device=device,
-                    ) * -1,
-                ],
-                dim=-1,
-            )
-
+            alive_row = torch.where(alive)[0]
+            tok_parent_row = alive_row[:, None].expand(-1, dup).reshape(-1)
+            tok_cache_ref = torch.arange(n_alive, device=device)[:, None]
+            tok_cache_ref = tok_cache_ref.expand(-1, dup).reshape(-1)
+            tok_next_token = top_res.indices.reshape(-1)
+            tok_belong = bel_alive[:, None].expand(-1, dup).reshape(-1)
+            tok_log = (log_alive[:, None] + top_res.values).reshape(-1)
+            tok_alive = tok_next_token != end_idx
             is_left = (top_res.indices == left_parenthesis_idx).long()
             is_right = (top_res.indices == right_parenthesis_idx).long()
-            close_tok = close_tok + is_left - is_right
+            tok_close = (
+                close_alive[:, None] + is_left - is_right
+            ).reshape(-1)
 
-            res_tok = res_tok.reshape(-1, res_tok.shape[-1])
-            pos_tok = pos_tok.reshape(-1, pos_tok.shape[-1])
-            bel_tok = bel_tok.reshape(-1)
-            log_tok = log_tok.reshape(-1)
-            alive_tok = alive_tok.reshape(-1)
-            close_tok = close_tok.reshape(-1)
-            occ_tok = occ_tok.reshape(-1, occ_tok.shape[-1])
-            tok_ref = torch.arange(res_tok.shape[0], device=device)
-            if use_kv_cache:
-                tok_cache = repeat_kv_cache(alive_cache, dup)
-
-            last_token = res_tok[:, -1]
+            last_token = tok_next_token
             atom_sym_idx = self._get_last_atom_sym_idx(
                 tokenizer, last_token, device=device
             )
 
             skip_cls_match = torch.logical_or(
-                torch.logical_not(alive_tok), atom_sym_idx == 0
+                torch.logical_not(tok_alive), atom_sym_idx == 0
             )
             if torch.any(skip_cls_match).item():
-                pos_tok[skip_cls_match, -1] = -1
-                seq_cand.append(res_tok[skip_cls_match])
-                pos_cand.append(pos_tok[skip_cls_match])
-                bel_cand.append(bel_tok[skip_cls_match])
-                log_cand.append(log_tok[skip_cls_match])
-                alive_cand.append(alive_tok[skip_cls_match])
-                close_cand.append(close_tok[skip_cls_match])
-                occ_cand.append(occ_tok[skip_cls_match])
-                ref_cand.append(tok_ref[skip_cls_match])
+                skip_rows = torch.where(skip_cls_match)[0]
+                skip_parent = tok_parent_row[skip_rows]
+                seq_cand.append(
+                    torch.cat(
+                        [
+                            res[skip_parent],
+                            tok_next_token[skip_rows].unsqueeze(-1),
+                        ],
+                        dim=-1,
+                    )
+                )
+                pos_cand.append(
+                    torch.cat(
+                        [
+                            token_pos[skip_parent],
+                            torch.ones(
+                                (skip_rows.shape[0], 1),
+                                dtype=torch.long,
+                                device=device,
+                            ) * -1,
+                        ],
+                        dim=-1,
+                    )
+                )
+                bel_cand.append(tok_belong[skip_rows])
+                log_cand.append(tok_log[skip_rows])
+                alive_cand.append(tok_alive[skip_rows])
+                close_cand.append(tok_close[skip_rows])
+                occ_cand.append(occupied[skip_parent])
+                ref_cand.append(tok_cache_ref[skip_rows])
 
-            atom_alive = torch.logical_and(alive_tok, atom_sym_idx != 0)
+            atom_alive = torch.logical_and(tok_alive, atom_sym_idx != 0)
 
             if torch.any(atom_alive).item():
                 atom_rows = torch.where(atom_alive)[0]
+                atom_parent = tok_parent_row[atom_rows]
                 eq_mask = self._build_eq_mask(
                     atom_sym_idx[atom_rows],
-                    bel_tok[atom_rows],
+                    tok_belong[atom_rows],
                     memory_symbol_idx,
                     memory_padding,
-                    occ_tok[atom_rows],
+                    occupied[atom_parent],
                 )
                 can_match = torch.any(eq_mask, dim=-1)
 
                 no_match_rows = atom_rows[torch.logical_not(can_match)]
                 if no_match_rows.numel() > 0:
-                    pos_tok[no_match_rows, -1] = -2
-                    seq_cand.append(res_tok[no_match_rows])
-                    pos_cand.append(pos_tok[no_match_rows])
-                    bel_cand.append(bel_tok[no_match_rows])
-                    log_cand.append(log_tok[no_match_rows])
-                    alive_cand.append(alive_tok[no_match_rows])
-                    close_cand.append(close_tok[no_match_rows])
-                    occ_cand.append(occ_tok[no_match_rows])
-                    ref_cand.append(tok_ref[no_match_rows])
+                    no_match_parent = tok_parent_row[no_match_rows]
+                    seq_cand.append(
+                        torch.cat(
+                            [
+                                res[no_match_parent],
+                                tok_next_token[no_match_rows].unsqueeze(-1),
+                            ],
+                            dim=-1,
+                        )
+                    )
+                    pos_cand.append(
+                        torch.cat(
+                            [
+                                token_pos[no_match_parent],
+                                torch.ones(
+                                    (no_match_rows.shape[0], 1),
+                                    dtype=torch.long,
+                                    device=device,
+                                ) * -2,
+                            ],
+                            dim=-1,
+                        )
+                    )
+                    bel_cand.append(tok_belong[no_match_rows])
+                    log_cand.append(tok_log[no_match_rows])
+                    alive_cand.append(tok_alive[no_match_rows])
+                    close_cand.append(tok_close[no_match_rows])
+                    occ_cand.append(occupied[no_match_parent])
+                    ref_cand.append(tok_cache_ref[no_match_rows])
 
                 rem_rows = atom_rows[can_match]
                 if rem_rows.numel() > 0:
-                    res_rem = res_tok[rem_rows]
-                    pos_rem = pos_tok[rem_rows]
-                    bel_rem = bel_tok[rem_rows]
-                    log_rem = log_tok[rem_rows]
-                    alive_rem = alive_tok[rem_rows]
-                    close_rem = close_tok[rem_rows]
-                    occ_rem = occ_tok[rem_rows]
+                    rem_parent = tok_parent_row[rem_rows]
+                    res_rem = torch.cat(
+                        [
+                            res[rem_parent],
+                            tok_next_token[rem_rows].unsqueeze(-1),
+                        ],
+                        dim=-1,
+                    )
+                    pos_rem = torch.cat(
+                        [
+                            token_pos[rem_parent],
+                            torch.ones(
+                                (rem_rows.shape[0], 1),
+                                dtype=torch.long,
+                                device=device,
+                            ) * -1,
+                        ],
+                        dim=-1,
+                    )
+                    bel_rem = tok_belong[rem_rows]
+                    log_rem = tok_log[rem_rows]
+                    alive_rem = tok_alive[rem_rows]
+                    close_rem = tok_close[rem_rows]
+                    occ_rem = occupied[rem_parent]
                     eq_rem = eq_mask[can_match]
+                    rem_cache_ref = tok_cache_ref[rem_rows]
                     if use_kv_cache:
-                        cache_rem = select_kv_cache(tok_cache, rem_rows)
+                        cache_rem = select_kv_cache(alive_cache, rem_cache_ref)
                         cls_query = self.word_emb(res_rem[:, -1:])
                         cls_out, _ = self.decoder.forward_kv_cache(
                             tgt=cls_query,
@@ -1028,46 +1064,30 @@ class ExpAlign(torch.nn.Module):
                         )
                     cls_logp = torch.log_softmax(cls_logits, dim=-1)
 
-                    res_cls = res_rem[:, None].repeat(1, 2, 1)
-                    pos_cls = pos_rem[:, None].repeat(1, 2, 1)
-                    bel_cls = bel_rem[:, None].repeat(1, 2)
-                    log_cls = log_rem[:, None] + cls_logp[:, :2]
-                    alive_cls = alive_rem[:, None].repeat(1, 2)
-                    close_cls = close_rem[:, None].repeat(1, 2)
-                    occ_cls = occ_rem[:, None].repeat(1, 2, 1)
-                    eq_cls = eq_rem[:, None].repeat(1, 2, 1)
-                    cls_idx = torch.LongTensor([0, 1]).to(device)
-                    cls_idx = cls_idx.unsqueeze(0).repeat(res_rem.shape[0], 1)
-                    cls_ref = tok_ref[rem_rows][:, None].repeat(1, 2)
-                    rem_idx = torch.arange(res_rem.shape[0], device=device)
-                    rem_idx = rem_idx[:, None].repeat(1, 2)
+                    neg2_log = log_rem + cls_logp[:, 1]
+                    seq_cand.append(res_rem)
+                    pos_neg2 = pos_rem.clone()
+                    pos_neg2[:, -1] = -2
+                    pos_cand.append(pos_neg2)
+                    bel_cand.append(bel_rem)
+                    log_cand.append(neg2_log)
+                    alive_cand.append(alive_rem)
+                    close_cand.append(close_rem)
+                    occ_cand.append(occ_rem)
+                    ref_cand.append(rem_cache_ref)
 
-                    cls_neg2 = cls_idx == 1
-                    if torch.any(cls_neg2).item():
-                        pos_cls[..., -1][cls_neg2] = -2
-                        seq_cand.append(res_cls[cls_neg2])
-                        pos_cand.append(pos_cls[cls_neg2])
-                        bel_cand.append(bel_cls[cls_neg2])
-                        log_cand.append(log_cls[cls_neg2])
-                        alive_cand.append(alive_cls[cls_neg2])
-                        close_cand.append(close_cls[cls_neg2])
-                        occ_cand.append(occ_cls[cls_neg2])
-                        ref_cand.append(cls_ref[cls_neg2])
-
-                    cls_match = torch.logical_not(cls_neg2)
-                    if torch.any(cls_match).item():
-                        res_mt = res_cls[cls_match]
-                        pos_mt = pos_cls[cls_match]
-                        bel_mt = bel_cls[cls_match]
-                        log_mt = log_cls[cls_match]
-                        alive_mt = alive_cls[cls_match]
-                        close_mt = close_cls[cls_match]
-                        occ_mt = occ_cls[cls_match]
-                        eq_mt = eq_cls[cls_match]
-                        ref_mt = cls_ref[cls_match]
-                        rem_mt = rem_idx[cls_match]
+                    res_mt = res_rem
+                    pos_mt = pos_rem
+                    bel_mt = bel_rem
+                    log_mt = log_rem + cls_logp[:, 0]
+                    alive_mt = alive_rem
+                    close_mt = close_rem
+                    occ_mt = occ_rem
+                    eq_mt = eq_rem
+                    ref_mt = rem_cache_ref
+                    if res_mt.shape[0] > 0:
                         if use_kv_cache:
-                            match_hidden = cls_hidden[rem_mt]
+                            match_hidden = cls_hidden
                             mem_mt = memory[bel_mt]
                             pair_feat = torch.cat(
                                 [
@@ -1095,32 +1115,33 @@ class ExpAlign(torch.nn.Module):
                         mtop = torch.topk(
                             match_logp, k=mdup, dim=-1, largest=True
                         )
-
-                        res_out = res_mt[:, None].repeat(1, mdup, 1)
-                        pos_out = pos_mt[:, None].repeat(1, mdup, 1)
-                        bel_out = bel_mt[:, None].repeat(1, mdup)
-                        log_out = log_mt[:, None] + mtop.values
-                        alive_out = alive_mt[:, None].repeat(1, mdup)
-                        close_out = close_mt[:, None].repeat(1, mdup)
-                        occ_out = occ_mt[:, None].repeat(1, mdup, 1)
-
-                        chosen = mtop.indices
-                        pos_out[:, :, -1] = chosen
-                        ridx = torch.arange(res_mt.shape[0], device=device)
-                        ridx = ridx[:, None].expand(-1, mdup)
-                        cidx = torch.arange(mdup, device=device)
-                        cidx = cidx[None, :].expand(res_mt.shape[0], -1)
-                        occ_out[ridx, cidx, chosen] = True
-                        ref_out = ref_mt[:, None].repeat(1, mdup)
-
-                        seq_cand.append(res_out.reshape(-1, res_out.shape[-1]))
-                        pos_cand.append(pos_out.reshape(-1, pos_out.shape[-1]))
-                        bel_cand.append(bel_out.reshape(-1))
-                        log_cand.append(log_out.reshape(-1))
-                        alive_cand.append(alive_out.reshape(-1))
-                        close_cand.append(close_out.reshape(-1))
-                        occ_cand.append(occ_out.reshape(-1, occ_out.shape[-1]))
-                        ref_cand.append(ref_out.reshape(-1))
+                        mt_parent = torch.arange(
+                            res_mt.shape[0], device=device
+                        )[:, None].expand(-1, mdup).reshape(-1)
+                        chosen = mtop.indices.reshape(-1)
+                        seq_cand.append(res_mt[mt_parent])
+                        pos_out = pos_mt[mt_parent].clone()
+                        pos_out[:, -1] = chosen
+                        pos_cand.append(pos_out)
+                        bel_cand.append(
+                            bel_mt[:, None].expand(-1, mdup).reshape(-1)
+                        )
+                        log_cand.append(
+                            (log_mt[:, None] + mtop.values).reshape(-1)
+                        )
+                        alive_cand.append(
+                            alive_mt[:, None].expand(-1, mdup).reshape(-1)
+                        )
+                        close_cand.append(
+                            close_mt[:, None].expand(-1, mdup).reshape(-1)
+                        )
+                        occ_out = occ_mt[mt_parent].clone()
+                        occ_out[
+                            torch.arange(occ_out.shape[0], device=device),
+                            chosen,
+                        ] = True
+                        occ_cand.append(occ_out)
+                        ref_cand.append(ref_mt[mt_parent])
 
             res = torch.cat(seq_cand, dim=0)
             token_pos = torch.cat(pos_cand, dim=0)
@@ -1176,7 +1197,7 @@ class ExpAlign(torch.nn.Module):
                             "Invalid cache reference found for alive beam "
                             "candidate."
                         )
-                    base_cache = select_kv_cache(tok_cache, ref_alive)
+                    base_cache = select_kv_cache(alive_cache, ref_alive)
                     tok_alive = res[alive, -1:]
                     pos_alive_last = token_pos[alive, -1:]
                     alive_hidden, alive_cache = self._forward_token_step_kv(
