@@ -668,7 +668,7 @@ class ExpAlign(torch.nn.Module):
                             ],
                             dim=-1,
                         )
-                        match_mask = generate_square_subsequent_mask(
+                        match_tgt_mask = generate_square_subsequent_mask(
                             match_tgt.shape[1], device=device
                         )
                         match_logits = self.decode_match_a_step(
@@ -676,7 +676,7 @@ class ExpAlign(torch.nn.Module):
                             tgt=match_tgt,
                             token_pos=token_pos[alive_idx[match_row]],
                             memory_padding=memory_padding[alive_idx[match_row]],
-                            tgt_mask=match_mask,
+                            tgt_mask=match_tgt_mask,
                         )
                     eq_match = eq_mask[match_row, match_col]
                     if torch.any(torch.logical_not(torch.any(eq_match, dim=-1))):
