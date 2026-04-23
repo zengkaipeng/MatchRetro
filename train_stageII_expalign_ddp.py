@@ -16,7 +16,10 @@ from model.expalign import ExpAlign
 from utils.ema import create_ema_wrapper
 from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
 from utils.data_utils import (
+    ensure_tokenizer_special_tokens,
     fix_seed,
+    get_rxn_special_tokens,
+    load_rxn_class_labels,
     load_tokenizer_from_json,
     should_early_stop_by_best_epoch,
 )
@@ -50,14 +53,12 @@ def _read_split(data_path, split):
     split_path = os.path.join(data_path, f"canonicalized_raw_{split}.csv")
     return pandas.read_csv(split_path)
 
-
-def _read_rxn_class(df):
-    return df["class"].astype(int).tolist()
-
-
 def main_worker(args, tokenizer, model_arch, ema_config):
     device, verbose = init_distributed_from_env(args)
-    print(f"[INFO][local_rank={args.local_rank}] Starting torchrun worker")
+    print(
+        f"[INFO][local_rank={args.local_rank}, gloval_rank={args.rank}] "
+        "Starting torchrun worker"
+    )
     show_progress = verbose and (not args.scilence)
     worker_idx = args.local_rank
     if verbose:
@@ -74,22 +75,27 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         test_df = _read_split(args.data_path, "test")
 
         use_rxn_class = model_arch.get("n_class", None) is not None
-        if use_rxn_class and "class" not in train_df.columns:
-            raise ValueError("model_arch uses n_class but dataset has no 'class' column")
+        num_class = model_arch.get("n_class", None)
 
         train_set = RetroDataset2DExpAlign(
             rxns=train_df["reactants>reagents>production"].tolist(),
-            rxn_class=_read_rxn_class(train_df) if use_rxn_class else None,
+            rxn_class=load_rxn_class_labels(
+                train_df, context="train split", num_class=num_class
+            ) if use_rxn_class else None,
             aug_prob=args.smiles_aug_prob,
         )
         val_set = RetroDataset2DExpAlign(
             rxns=val_df["reactants>reagents>production"].tolist(),
-            rxn_class=_read_rxn_class(val_df) if use_rxn_class else None,
+            rxn_class=load_rxn_class_labels(
+                val_df, context="val split", num_class=num_class
+            ) if use_rxn_class else None,
             aug_prob=0,
         )
         test_set = RetroDataset2DExpAlign(
             rxns=test_df["reactants>reagents>production"].tolist(),
-            rxn_class=_read_rxn_class(test_df) if use_rxn_class else None,
+            rxn_class=load_rxn_class_labels(
+                test_df, context="test split", num_class=num_class
+            ) if use_rxn_class else None,
             aug_prob=0,
         )
 
@@ -387,18 +393,15 @@ if __name__ == "__main__":
     with open(args.model_arch_path) as fin:
         model_arch = json.load(fin)
     use_rxn_class = model_arch.get("n_class", None) is not None
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
 
     if args.checkpoint != "":
         assert args.token_ckpt != "", "require token_ckpt when checkpoint is given"
         with open(args.token_ckpt, "rb") as fin:
             tokenizer = pickle.load(fin)
+        tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     else:
         assert args.token_path != "", "file containing all tokens are required"
-        if use_rxn_class:
-            n_class = int(model_arch["n_class"])
-            sp_token = DEFAULT_SP | {f"<RXN>_{i}" for i in range(n_class)}
-        else:
-            sp_token = DEFAULT_SP
         tokenizer = load_tokenizer_from_json(
             args.token_path,
             sp_token,

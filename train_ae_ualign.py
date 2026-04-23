@@ -11,10 +11,15 @@ from torch.optim.lr_scheduler import ExponentialLR
 from model.ualign import UAlign
 from utils.training import train_g2s, eval_g2s
 from utils.data_utils import (
-    fix_seed, should_early_stop_by_best_epoch,
-    load_moles, load_tokenizer_from_json
+    ensure_tokenizer_special_tokens,
+    fix_seed,
+    get_rxn_special_tokens,
+    load_moles,
+    load_tokenizer_from_json,
+    should_early_stop_by_best_epoch,
 )
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
+from utils.tokenlizer import DEFAULT_SP
 
 
 def create_log_model(args, model_type=None):
@@ -95,6 +100,11 @@ if __name__ == '__main__':
         ' checkpoint is specified'
     )
     parser.add_argument(
+        '--num_class', type=int, default=-1,
+        help='if > 0, append <RXN>_{0} ... <RXN>_{num_class-1} into the '
+             'Stage-I tokenizer for Stage-II compatibility'
+    )
+    parser.add_argument(
         '--lrgamma', type=float, default=1,
         help='the gamma for lr_scheduler weight decay'
     )
@@ -124,15 +134,17 @@ if __name__ == '__main__':
     print(args)
     with open(args.model_arch_path) as Fin:
         model_arch = json.load(Fin)
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(args.num_class)
 
     if args.checkpoint != '':
         assert args.token_ckpt != '', \
             'require token_ckpt when checkpoint is given'
         with open(args.token_ckpt, 'rb') as Fin:
             tokenizer = pickle.load(Fin)
+        tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     else:
         assert args.token_path != '', 'file containing all tokens are required'
-        tokenizer = load_tokenizer_from_json(args.token_path)
+        tokenizer = load_tokenizer_from_json(args.token_path, sp_token=sp_token)
 
     # Ensure vocabulary size matches the loaded tokenizer.
     model_arch = dict(model_arch)

@@ -12,7 +12,12 @@ from utils.Dataset import (
     col_fn_Inference,
     col_fn_Inference_expalign,
 )
-from utils.data_utils import fix_seed
+from utils.data_utils import (
+    ensure_tokenizer_special_tokens,
+    fix_seed,
+    get_rxn_special_tokens,
+)
+from utils.tokenlizer import DEFAULT_SP
 from utils.inference_tools import beam_search_expalign, beam_search_ualign
 from utils.rerank import rerank_predictions
 
@@ -142,11 +147,17 @@ if __name__ == "__main__":
         model_arch = json.load(fin)
 
     model_arch = dict(model_arch)
-    model_arch["n_words"] = tokenizer.get_token_size()
     use_rxn_class = model_arch.get("n_class", None) is not None
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
+    tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
+    model_arch["n_words"] = tokenizer.get_token_size()
     if use_rxn_class and args.input_class < 0:
         raise ValueError(
             "This model requires reaction class, but --input_class was not given."
+        )
+    if use_rxn_class and args.input_class >= int(model_arch["n_class"]):
+        raise ValueError(
+            f"--input_class must be in [0, {int(model_arch['n_class']) - 1}]"
         )
 
     if args.model_type == "ualign":

@@ -13,11 +13,14 @@ from torch.utils.data.distributed import DistributedSampler
 from model.ualign import UAlign
 from utils.Dataset import SimpleSeqEvalDataset, TransDataset, col_fn_pretrain
 from utils.data_utils import (
+    ensure_tokenizer_special_tokens,
     fix_seed,
+    get_rxn_special_tokens,
     load_moles,
     load_tokenizer_from_json,
     should_early_stop_by_best_epoch,
 )
+from utils.tokenlizer import DEFAULT_SP
 from utils.distributed_utils import (
     cleanup_distributed,
     init_distributed_from_env,
@@ -45,7 +48,10 @@ def create_log_model(args, model_type=None, run_name=None):
 
 def main_worker(args, tokenizer, model_arch):
     device, verbose = init_distributed_from_env(args)
-    print(f"[INFO][local_rank={args.local_rank}] Starting torchrun worker")
+    print(
+        f"[INFO][local_rank={args.local_rank}, gloval_rank={args.rank}] "
+        "Starting torchrun worker"
+    )
     show_progress = verbose and (not args.scilence)
     worker_idx = args.local_rank
     if verbose:
@@ -269,6 +275,15 @@ if __name__ == "__main__":
         help="tokenizer checkpoint path (required with --checkpoint)",
     )
     parser.add_argument(
+        "--num_class",
+        type=int,
+        default=-1,
+        help=(
+            "if > 0, append <RXN>_{0} ... <RXN>_{num_class-1} into the "
+            "Stage-I tokenizer for Stage-II compatibility"
+        ),
+    )
+    parser.add_argument(
         "--lrgamma",
         type=float,
         default=1,
@@ -320,14 +335,16 @@ if __name__ == "__main__":
     args.kill_protect = max(args.kill_protect, args.warmup)
     with open(args.model_arch_path) as fin:
         model_arch = json.load(fin)
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(args.num_class)
 
     if args.checkpoint != "":
         assert args.token_ckpt != "", "require token_ckpt when checkpoint is given"
         with open(args.token_ckpt, "rb") as fin:
             tokenizer = pickle.load(fin)
+        tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     else:
         assert args.token_path != "", "file containing all tokens are required"
-        tokenizer = load_tokenizer_from_json(args.token_path)
+        tokenizer = load_tokenizer_from_json(args.token_path, sp_token=sp_token)
 
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()

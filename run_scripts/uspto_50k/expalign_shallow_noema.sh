@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+
+if ! command -v conda >/dev/null 2>&1; then
+    source ~/.bashrc
+fi
+conda activate rdkit_c++
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT_DIR}"
+
+export RDBASE=../../../public_project_origin/cengkaipeng-240108120060/works/pkgs/rdkit-modified_py39
+export PYTHONPATH="${RDBASE}${PYTHONPATH:+:${PYTHONPATH}}"
+export LD_LIBRARY_PATH="${RDBASE}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+
+SCILENCE_FLAG=""
+for arg in "$@"; do
+    case "${arg}" in
+        --scilence)
+            SCILENCE_FLAG="--scilence"
+            ;;
+        *)
+            echo "[ERROR] Unsupported argument: ${arg}" >&2
+            echo "[INFO] Usage: bash -i run_scripts/uspto_50k/expalign_shallow_noema.sh [--scilence]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+NNODES="${PET_NNODES:-1}"
+NODE_RANK="${PET_NODE_RANK:-0}"
+MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
+MASTER_PORT="${MASTER_PORT:-12345}"
+
+if [[ -n "${PET_NPROC_PER_NODE:-}" ]]; then
+    NPROC_PER_NODE="${PET_NPROC_PER_NODE}"
+elif [[ -n "${NPROC_PER_NODE:-}" ]]; then
+    NPROC_PER_NODE="${NPROC_PER_NODE}"
+elif [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
+    IFS=',' read -r -a CUDA_DEVICES <<< "${CUDA_VISIBLE_DEVICES}"
+    NPROC_PER_NODE="${#CUDA_DEVICES[@]}"
+else
+    NPROC_PER_NODE=8
+fi
+
+echo "[INFO] Launch config: nnodes=${NNODES} node_rank=${NODE_RANK} nproc_per_node=${NPROC_PER_NODE} master=${MASTER_ADDR}:${MASTER_PORT}"
+
+MODEL_ARCH="../expalign/configs/gat_512_wocls_localpe.json"
+LOG_NAME="512_wocls_noema"
+
+CMD_STAGE2=(
+    torchrun
+    --nnodes "${NNODES}"
+    --node_rank "${NODE_RANK}"
+    --nproc_per_node "${NPROC_PER_NODE}"
+    --master_addr "${MASTER_ADDR}"
+    --master_port "${MASTER_PORT}"
+    train_stageII_expalign_ddp.py
+    --data_path "../../../public_project_origin/cengkaipeng-240108120060/works/retro/data/uspto_50k/"
+    --model_arch_path "${MODEL_ARCH}"
+    --seed 2026
+    --bs 128
+    --epoch 300
+    --early_stop 15
+    --lr 0.0002
+    --smiles_aug_prob 1.0
+    --cls_weight 1.0
+    --match_weight 1.0
+    --base_log "log_expalign/"
+    --checkpoint "log_ae_expalign/gat/512_wocls/model.pth"
+    --token_ckpt "log_ae_expalign/gat/512_wocls/token.pkl"
+    --lrgamma 0.99
+    --warmup 10
+    --num_workers 6
+    --port "${MASTER_PORT}"
+    --log_name "${LOG_NAME}"
+)
+
+if [[ -n "${SCILENCE_FLAG}" ]]; then
+    CMD_STAGE2+=("${SCILENCE_FLAG}")
+fi
+
+echo "[INFO] Stage 2: ExpAlign shallow no-EMA training"
+"${CMD_STAGE2[@]}"

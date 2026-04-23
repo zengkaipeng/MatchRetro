@@ -14,7 +14,13 @@ from utils.Dataset import (
     col_fn_Inference,
     col_fn_Inference_expalign,
 )
-from utils.data_utils import fix_seed, load_inference_data
+from utils.data_utils import (
+    ensure_tokenizer_special_tokens,
+    fix_seed,
+    get_rxn_special_tokens,
+    load_inference_data,
+)
+from utils.tokenlizer import DEFAULT_SP
 from utils.inference_tools import beam_search_expalign, beam_search_ualign
 from utils.rerank import rerank_predictions
 
@@ -167,8 +173,10 @@ if __name__ == "__main__":
     with open(args.model_arch_path) as fin:
         model_arch = json.load(fin)
     model_arch = dict(model_arch)
-    model_arch["n_words"] = tokenizer.get_token_size()
     use_rxn_class = model_arch.get("n_class", None) is not None
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
+    tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
+    model_arch["n_words"] = tokenizer.get_token_size()
 
     if args.model_type == "ualign":
         model = UAlign(**model_arch).to(device).eval()
@@ -192,6 +200,8 @@ if __name__ == "__main__":
         start_id=args.start_id,
         end_id=args.end_id,
         return_range=True,
+        require_class=use_rxn_class,
+        num_class=model_arch.get("n_class", None),
     )
 
     dataset = InferenceDataset2D(
