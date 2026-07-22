@@ -34,6 +34,10 @@ class ExpAlign(torch.nn.Module):
         self.model = model
         self.dim = dim
         self.match_as_aux_loss = bool(match_as_aux_loss)
+        self.register_buffer(
+            "_match_as_aux_loss_mode",
+            torch.tensor(int(self.match_as_aux_loss), dtype=torch.uint8),
+        )
         self.word_emb = torch.nn.Embedding(n_words, dim)
         self.out_layer = torch.nn.Sequential(
             torch.nn.Linear(dim, dim),
@@ -98,6 +102,62 @@ class ExpAlign(torch.nn.Module):
             torch.nn.Linear(dim, dim),
             torch.nn.SiLU(),
             torch.nn.Linear(dim, 2),
+        )
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        mode_key = prefix + "_match_as_aux_loss_mode"
+        expected_mode = int(self.match_as_aux_loss)
+        checkpoint_mode = state_dict.get(mode_key)
+
+        if checkpoint_mode is None:
+            if expected_mode == 1:
+                error_msgs.append(
+                    "Cannot load an unmarked legacy ExpAlign checkpoint into "
+                    "match_as_aux_loss=True. Legacy checkpoints are treated "
+                    "as full explicit-alignment models."
+                )
+            state_dict[mode_key] = self._match_as_aux_loss_mode.detach().clone()
+        elif not torch.is_tensor(checkpoint_mode) or checkpoint_mode.numel() != 1:
+            error_msgs.append(
+                f"Invalid ExpAlign decoder-mode marker at '{mode_key}'."
+            )
+            state_dict[mode_key] = self._match_as_aux_loss_mode.detach().clone()
+        else:
+            loaded_mode = int(checkpoint_mode.item())
+            if loaded_mode != expected_mode:
+                loaded_name = (
+                    "matching-as-auxiliary" if loaded_mode == 1
+                    else "full explicit-alignment"
+                )
+                expected_name = (
+                    "matching-as-auxiliary" if expected_mode == 1
+                    else "full explicit-alignment"
+                )
+                error_msgs.append(
+                    "ExpAlign checkpoint mode mismatch: checkpoint is "
+                    f"{loaded_name}, but the model is {expected_name}."
+                )
+                state_dict[mode_key] = (
+                    self._match_as_aux_loss_mode.detach().clone()
+                )
+
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
         )
 
     def encode(self, G):

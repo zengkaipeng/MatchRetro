@@ -7,6 +7,7 @@
 - Stage I keeps SMILES generation and matching losses.
 - Stage II keeps SMILES generation, LG classification, and matching losses.
 - Inference uses token-only beam search. LG prediction and matching are not called.
+- Checkpoints carry a decoder-mode marker. Full and auxiliary-mode weights cannot be loaded across modes; unmarked legacy checkpoints are treated as full ExpAlign.
 - The existing explicit-alignment path and the completed four-seed repeat launcher are unchanged.
 
 ## Implemented
