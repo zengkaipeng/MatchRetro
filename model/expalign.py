@@ -28,10 +28,12 @@ class ExpAlign(torch.nn.Module):
         n_class: Optional[int] = None,
         with_local_pe: bool = False,
         max_len: int = 512,
+        match_as_aux_loss: bool = False,
     ):
         super(ExpAlign, self).__init__()
         self.model = model
         self.dim = dim
+        self.match_as_aux_loss = bool(match_as_aux_loss)
         self.word_emb = torch.nn.Embedding(n_words, dim)
         self.out_layer = torch.nn.Sequential(
             torch.nn.Linear(dim, dim),
@@ -79,8 +81,14 @@ class ExpAlign(torch.nn.Module):
             num_layers=decoder_layer,
         )
 
-        self.symbol_rep = torch.nn.Parameter(torch.randn(dim))
-        self.lg_rep = torch.nn.Parameter(torch.randn(dim))
+        if self.match_as_aux_loss:
+            # Keep checkpoint keys compatible, but exclude unused reps from
+            # gradients and the optimizer in the auxiliary-loss ablation.
+            self.register_buffer("symbol_rep", torch.zeros(dim))
+            self.register_buffer("lg_rep", torch.zeros(dim))
+        else:
+            self.symbol_rep = torch.nn.Parameter(torch.randn(dim))
+            self.lg_rep = torch.nn.Parameter(torch.randn(dim))
         self.matcher = torch.nn.Sequential(
             torch.nn.Linear(2 * dim, dim),
             torch.nn.SiLU(),
@@ -130,15 +138,32 @@ class ExpAlign(torch.nn.Module):
 
         return type_emb
 
-    def _compose_typed_token(self, token_ids: torch.Tensor, token_pos: torch.Tensor):
-        tok_emb = self.word_emb(token_ids)
+    def _add_type_embedding(
+        self,
+        tok_emb: torch.Tensor,
+        token_pos: Optional[torch.Tensor],
+    ):
+        if self.match_as_aux_loss:
+            return tok_emb
+        if token_pos is None:
+            raise ValueError(
+                "token_pos is required when explicit matching is enabled"
+            )
         type_emb = self._build_type_embedding(token_pos, dtype=tok_emb.dtype)
         return tok_emb + type_emb
+
+    def _compose_typed_token(
+        self,
+        token_ids: torch.Tensor,
+        token_pos: Optional[torch.Tensor],
+    ):
+        tok_emb = self.word_emb(token_ids)
+        return self._add_type_embedding(tok_emb, token_pos)
 
     def _forward_token_step_kv(
         self,
         token_ids: torch.Tensor,
-        token_pos: torch.Tensor,
+        token_pos: Optional[torch.Tensor],
         self_cache,
         memory_cache,
         memory_padding: torch.Tensor,
@@ -159,7 +184,7 @@ class ExpAlign(torch.nn.Module):
     def _prefill_kv_hidden(
         self,
         res: torch.Tensor,
-        token_pos: torch.Tensor,
+        token_pos: Optional[torch.Tensor],
         memory: torch.Tensor,
         memory_padding: torch.Tensor,
     ):
@@ -169,7 +194,11 @@ class ExpAlign(torch.nn.Module):
         init_idx = torch.arange(res.shape[0], device=res.device)
         for step_idx in range(res.shape[1]):
             tok_step = res[:, step_idx: step_idx + 1]
-            pos_step = token_pos[:, step_idx: step_idx + 1]
+            pos_step = (
+                None
+                if token_pos is None
+                else token_pos[:, step_idx: step_idx + 1]
+            )
             alive_hidden, alive_cache = self._forward_token_step_kv(
                 token_ids=tok_step,
                 token_pos=pos_step,
@@ -202,8 +231,7 @@ class ExpAlign(torch.nn.Module):
 
         memory, memory_pad = self.encode(G)
         seq = self.word_emb(tgt)
-        type_emb_seq = self._build_type_embedding(token_pos, dtype=seq.dtype)
-        posed_seq = seq + type_emb_seq
+        posed_seq = self._add_type_embedding(seq, token_pos)
 
         seq_len = posed_seq.shape[1]
         rope_tgt = torch.cat([posed_seq[:, : seq_len - 1], seq[:, 1:]], dim=1)
@@ -287,10 +315,14 @@ class ExpAlign(torch.nn.Module):
         memory_padding=None,
         tgt_mask=None,
     ):
-        if tgt.shape != token_pos.shape:
+        if token_pos is not None and tgt.shape != token_pos.shape:
             raise ValueError(
                 f"tgt and token_pos must have the same shape, got "
                 f"{tuple(tgt.shape)} vs {tuple(token_pos.shape)}"
+            )
+        if token_pos is None and not self.match_as_aux_loss:
+            raise ValueError(
+                "token_pos is required when explicit matching is enabled"
             )
         if tgt.ndim != 2:
             raise ValueError(
@@ -298,8 +330,7 @@ class ExpAlign(torch.nn.Module):
             )
 
         seq = self.word_emb(tgt)
-        type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
-        posed_seq = seq + type_emb
+        posed_seq = self._add_type_embedding(seq, token_pos)
 
         dec_out = self.decoder(
             tgt=posed_seq,
@@ -341,8 +372,8 @@ class ExpAlign(torch.nn.Module):
             )
 
         seq = self.word_emb(tgt)
-        type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
-        posed_seq = torch.cat([seq[:, :-1] + type_emb, seq[:, -1:]], dim=1)
+        posed_prefix = self._add_type_embedding(seq[:, :-1], token_pos)
+        posed_seq = torch.cat([posed_prefix, seq[:, -1:]], dim=1)
 
         dec_out = self.decoder(
             tgt=posed_seq,
@@ -386,8 +417,8 @@ class ExpAlign(torch.nn.Module):
             )
 
         seq = self.word_emb(tgt)
-        type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
-        posed_seq = torch.cat([seq[:, :-1] + type_emb, seq[:, -1:]], dim=1)
+        posed_prefix = self._add_type_embedding(seq[:, :-1], token_pos)
+        posed_seq = torch.cat([posed_prefix, seq[:, -1:]], dim=1)
 
         dec_out = self.decoder(
             tgt=posed_seq,
@@ -1221,3 +1252,197 @@ class ExpAlign(torch.nn.Module):
                 break
 
         return res, log_logits, belong, token_pos
+
+    @torch.no_grad()
+    def beam_search_token_only(
+        self,
+        G,
+        res,
+        padding_idx,
+        end_idx,
+        beam=10,
+        max_len=400,
+        left_parenthesis_idx=-1,
+        right_parenthesis_idx=-1,
+        use_kv_cache=True,
+    ):
+        if not self.match_as_aux_loss:
+            raise RuntimeError(
+                "beam_search_token_only requires match_as_aux_loss=True"
+            )
+        if (
+            (left_parenthesis_idx != -1 and right_parenthesis_idx == -1)
+            or (left_parenthesis_idx == -1 and right_parenthesis_idx != -1)
+        ):
+            raise ValueError(
+                "The idx of left and right parenthesis should "
+                "be given at the same time"
+            )
+
+        memory, memory_padding = self.encode(G)
+        bs, device = memory.shape[0], memory.device
+        belong = torch.arange(bs, device=device)
+        log_logits = torch.zeros(bs, device=device)
+        alive = torch.ones(bs, dtype=torch.bool, device=device)
+        n_close = torch.zeros(bs, dtype=torch.long, device=device)
+
+        if use_kv_cache:
+            memory_cache, alive_cache, alive_hidden = self._prefill_kv_hidden(
+                res=res,
+                token_pos=None,
+                memory=memory,
+                memory_padding=memory_padding,
+            )
+        else:
+            memory_cache = None
+            alive_cache = None
+            alive_hidden = None
+
+        for _ in range(max_len):
+            if not torch.any(alive).item():
+                break
+
+            dead = torch.logical_not(alive)
+            cand_base_row, cand_next_token = [], []
+            bel_cand, log_cand = [], []
+            close_cand, alive_cand = [], []
+            cache_ref = []
+
+            if torch.any(dead).item():
+                dead_row = torch.where(dead)[0]
+                n_dead = dead_row.shape[0]
+                cand_base_row.append(dead_row)
+                cand_next_token.append(
+                    torch.full(
+                        (n_dead,),
+                        padding_idx,
+                        dtype=torch.long,
+                        device=device,
+                    )
+                )
+                bel_cand.append(belong[dead_row])
+                log_cand.append(log_logits[dead_row])
+                close_cand.append(n_close[dead_row])
+                alive_cand.append(
+                    torch.zeros(n_dead, dtype=torch.bool, device=device)
+                )
+                if use_kv_cache:
+                    cache_ref.append(
+                        torch.full(
+                            (n_dead,), -1, dtype=torch.long, device=device
+                        )
+                    )
+
+            alive_row = torch.where(alive)[0]
+            res_alive = res[alive]
+            bel_alive = belong[alive]
+            log_alive = log_logits[alive]
+            close_alive = n_close[alive]
+            n_alive = res_alive.shape[0]
+
+            if use_kv_cache:
+                if alive_hidden is None or alive_hidden.shape[0] != n_alive:
+                    raise RuntimeError(
+                        "beam_search_token_only KV-cache state mismatch"
+                    )
+                token_logits = self.out_layer(alive_hidden)
+            else:
+                tgt_mask = generate_square_subsequent_mask(
+                    res_alive.shape[1], device=device
+                )
+                token_logits = self.decode_token_a_step(
+                    memory=memory[bel_alive],
+                    tgt=res_alive,
+                    token_pos=None,
+                    memory_padding=memory_padding[bel_alive],
+                    tgt_mask=tgt_mask,
+                )
+
+            token_logp = torch.log_softmax(token_logits, dim=-1)
+            dup = min(token_logp.shape[-1], beam)
+            top_res = torch.topk(token_logp, k=dup, dim=-1, largest=True)
+            next_token = top_res.indices.reshape(-1)
+
+            cand_base_row.append(
+                alive_row[:, None].expand(-1, dup).reshape(-1)
+            )
+            cand_next_token.append(next_token)
+            bel_cand.append(
+                bel_alive[:, None].expand(-1, dup).reshape(-1)
+            )
+            log_cand.append(
+                (log_alive[:, None] + top_res.values).reshape(-1)
+            )
+            is_left = (top_res.indices == left_parenthesis_idx).long()
+            is_right = (top_res.indices == right_parenthesis_idx).long()
+            close_cand.append(
+                (close_alive[:, None] + is_left - is_right).reshape(-1)
+            )
+            alive_cand.append(next_token != end_idx)
+            if use_kv_cache:
+                cache_ref.append(
+                    torch.arange(n_alive, device=device)[:, None]
+                    .expand(-1, dup)
+                    .reshape(-1)
+                )
+
+            cand_base_row = torch.cat(cand_base_row, dim=0)
+            cand_next_token = torch.cat(cand_next_token, dim=0)
+            belong = torch.cat(bel_cand, dim=0)
+            log_logits = torch.cat(log_cand, dim=0)
+            n_close = torch.cat(close_cand, dim=0)
+            alive = torch.cat(alive_cand, dim=0)
+            if use_kv_cache:
+                cache_ref = torch.cat(cache_ref, dim=0)
+
+            illegal = (n_close < 0) | ((~alive) & (n_close != 0))
+            log_logits[illegal] = float("-inf")
+
+            sort_out = torch.sort(log_logits, descending=True)
+            order = sort_out.indices
+            log_logits = sort_out.values
+            cand_base_row = cand_base_row[order]
+            cand_next_token = cand_next_token[order]
+            belong = belong[order]
+            n_close = n_close[order]
+            alive = alive[order]
+            if use_kv_cache:
+                cache_ref = cache_ref[order]
+
+            topk_mask = generate_topk_mask(belong, bs, beam)
+            log_logits = log_logits[topk_mask]
+            cand_base_row = cand_base_row[topk_mask]
+            cand_next_token = cand_next_token[topk_mask]
+            belong = belong[topk_mask]
+            n_close = n_close[topk_mask]
+            alive = alive[topk_mask]
+            if use_kv_cache:
+                cache_ref = cache_ref[topk_mask]
+
+            res = torch.cat(
+                [res[cand_base_row], cand_next_token.unsqueeze(-1)], dim=-1
+            )
+
+            if use_kv_cache:
+                if torch.any(alive).item():
+                    ref_alive = cache_ref[alive]
+                    if torch.any(ref_alive < 0).item():
+                        raise RuntimeError(
+                            "Invalid cache reference found for alive "
+                            "token-only beam candidate"
+                        )
+                    base_cache = select_kv_cache(alive_cache, ref_alive)
+                    alive_hidden, alive_cache = self._forward_token_step_kv(
+                        token_ids=res[alive, -1:],
+                        token_pos=None,
+                        self_cache=base_cache,
+                        memory_cache=memory_cache,
+                        memory_padding=memory_padding,
+                        memory_select_idx=belong[alive],
+                        step_idx=res.shape[1] - 1,
+                    )
+                else:
+                    alive_hidden = None
+                    alive_cache = [None for _ in self.decoder.layers]
+
+        return res, log_logits, belong

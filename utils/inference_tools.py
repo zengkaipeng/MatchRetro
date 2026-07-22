@@ -147,31 +147,51 @@ def greedy_inference_expalign(
     start_tokens = torch.LongTensor(
         tokenizer.encode1d(start_tokens)
     ).reshape(-1, 1).to(device)
-    token_pos = torch.ones_like(start_tokens) * -1
-
     prod = prod.to(device)
-    max_memory = prod.batch_mask.shape[1]
-    memory_symbol_idx = tokenizer.encode_atom_2d(
-        atom_symbols, max_len=max_memory
-    )
-    memory_symbol_idx = torch.LongTensor(memory_symbol_idx).to(device)
-
-    with torch.no_grad():
-        sm_seq, _, token_pos = _run_with_kv_cache_fallback(
-            run_fn=lambda use_kv_cache: model.decode_seq(
-                G=prod,
-                res=start_tokens,
-                token_pos=token_pos,
-                tokenizer=tokenizer,
-                memory_symbol_idx=memory_symbol_idx,
-                padding_idx=pad_index,
-                end_idx=end_index,
-                max_len=max_len,
+    if getattr(model, "match_as_aux_loss", False):
+        left_idx = tokenizer.token2idx.get('(', -1)
+        right_idx = tokenizer.token2idx.get(')', -1)
+        with torch.no_grad():
+            sm_seq, _, _ = _run_with_kv_cache_fallback(
+                run_fn=lambda use_kv_cache: model.beam_search_token_only(
+                    G=prod,
+                    res=start_tokens,
+                    padding_idx=pad_index,
+                    end_idx=end_index,
+                    beam=1,
+                    max_len=max_len,
+                    left_parenthesis_idx=left_idx,
+                    right_parenthesis_idx=right_idx,
+                    use_kv_cache=use_kv_cache,
+                ),
+                device=device,
                 use_kv_cache=use_kv_cache,
-            ),
-            device=device,
-            use_kv_cache=use_kv_cache,
+            )
+        token_pos = torch.full_like(sm_seq, -1)
+    else:
+        token_pos = torch.ones_like(start_tokens) * -1
+        max_memory = prod.batch_mask.shape[1]
+        memory_symbol_idx = tokenizer.encode_atom_2d(
+            atom_symbols, max_len=max_memory
         )
+        memory_symbol_idx = torch.LongTensor(memory_symbol_idx).to(device)
+
+        with torch.no_grad():
+            sm_seq, _, token_pos = _run_with_kv_cache_fallback(
+                run_fn=lambda use_kv_cache: model.decode_seq(
+                    G=prod,
+                    res=start_tokens,
+                    token_pos=token_pos,
+                    tokenizer=tokenizer,
+                    memory_symbol_idx=memory_symbol_idx,
+                    padding_idx=pad_index,
+                    end_idx=end_index,
+                    max_len=max_len,
+                    use_kv_cache=use_kv_cache,
+                ),
+                device=device,
+                use_kv_cache=use_kv_cache,
+            )
 
     sm_seq = tokenizer.decode2d(sm_seq.tolist())
     sm_seq = [x.replace(pad_token, '').replace(end_token, '') for x in sm_seq]
@@ -206,36 +226,55 @@ def beam_search_expalign(
     right_idx = tokenizer.token2idx.get(')', -1)
     start_tokens = torch.LongTensor(tokenizer.encode1d(start_tokens))
     start_tokens = start_tokens.reshape(-1, 1).to(device)
-    token_pos = torch.ones_like(start_tokens) * -1
     bs = start_tokens.shape[0]
 
-    max_memory = prod.batch_mask.shape[1]
-    memory_symbol_idx = tokenizer.encode_atom_2d(
-        atom_symbols, max_len=max_memory
-    )
-    memory_symbol_idx = torch.LongTensor(memory_symbol_idx).to(device)
-
-    with torch.no_grad():
-        sm_seq, sm_logs, sm_belong, out_pos = _run_with_kv_cache_fallback(
-            run_fn=lambda use_kv_cache: model.beam_search(
-                G=prod,
-                res=start_tokens,
-                token_pos=token_pos,
-                tokenizer=tokenizer,
-                memory_symbol_idx=memory_symbol_idx,
-                padding_idx=pad_index,
-                end_idx=end_index,
-                beam=beam_size,
-                beam_token=beam_token,
-                beam_match=beam_match,
-                max_len=max_len,
-                left_parenthesis_idx=left_idx,
-                right_parenthesis_idx=right_idx,
+    if getattr(model, "match_as_aux_loss", False):
+        with torch.no_grad():
+            sm_seq, sm_logs, sm_belong = _run_with_kv_cache_fallback(
+                run_fn=lambda use_kv_cache: model.beam_search_token_only(
+                    G=prod,
+                    res=start_tokens,
+                    padding_idx=pad_index,
+                    end_idx=end_index,
+                    beam=beam_size,
+                    max_len=max_len,
+                    left_parenthesis_idx=left_idx,
+                    right_parenthesis_idx=right_idx,
+                    use_kv_cache=use_kv_cache,
+                ),
+                device=device,
                 use_kv_cache=use_kv_cache,
-            ),
-            device=device,
-            use_kv_cache=use_kv_cache,
+            )
+        out_pos = torch.full_like(sm_seq, -1)
+    else:
+        token_pos = torch.ones_like(start_tokens) * -1
+        max_memory = prod.batch_mask.shape[1]
+        memory_symbol_idx = tokenizer.encode_atom_2d(
+            atom_symbols, max_len=max_memory
         )
+        memory_symbol_idx = torch.LongTensor(memory_symbol_idx).to(device)
+
+        with torch.no_grad():
+            sm_seq, sm_logs, sm_belong, out_pos = _run_with_kv_cache_fallback(
+                run_fn=lambda use_kv_cache: model.beam_search(
+                    G=prod,
+                    res=start_tokens,
+                    token_pos=token_pos,
+                    tokenizer=tokenizer,
+                    memory_symbol_idx=memory_symbol_idx,
+                    padding_idx=pad_index,
+                    end_idx=end_index,
+                    beam=beam_size,
+                    beam_token=beam_token,
+                    beam_match=beam_match,
+                    max_len=max_len,
+                    left_parenthesis_idx=left_idx,
+                    right_parenthesis_idx=right_idx,
+                    use_kv_cache=use_kv_cache,
+                ),
+                device=device,
+                use_kv_cache=use_kv_cache,
+            )
 
     answers = _pack_beam_answers(
         sm_seq, sm_logs, sm_belong, tokenizer, pad_token, end_token, bs

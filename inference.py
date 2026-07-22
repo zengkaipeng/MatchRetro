@@ -139,6 +139,11 @@ if __name__ == "__main__":
         help="disable KV cache in decoding and recompute decoder states each step",
     )
     parser.add_argument(
+        "--match_as_aux_loss",
+        action="store_true",
+        help="use token-only ExpAlign decoding; LG and matching stay auxiliary during training",
+    )
+    parser.add_argument(
         "--write_every", type=int, default=1000,
         help="flush interval for saving intermediate results"
     )
@@ -177,6 +182,10 @@ if __name__ == "__main__":
     sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
     tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     model_arch["n_words"] = tokenizer.get_token_size()
+    if args.model_type == "expalign":
+        model_arch["match_as_aux_loss"] = bool(
+            model_arch.get("match_as_aux_loss", False) or args.match_as_aux_loss
+        )
 
     if args.model_type == "ualign":
         model = UAlign(**model_arch).to(device).eval()
