@@ -1,6 +1,114 @@
 import torch
 import math
 import gc
+from collections.abc import Mapping
+
+
+EXPALIGN_MODE_AUTO = "auto"
+EXPALIGN_MODE_FULL = "full"
+EXPALIGN_MODE_MATCH_AUX = "match_aux"
+EXPALIGN_MODE_CHOICES = (
+    EXPALIGN_MODE_AUTO,
+    EXPALIGN_MODE_FULL,
+    EXPALIGN_MODE_MATCH_AUX,
+)
+
+
+def _load_weights_on_cpu(checkpoint):
+    try:
+        weight = torch.load(
+            checkpoint, map_location="cpu", weights_only=True
+        )
+    except TypeError:
+        weight = torch.load(checkpoint, map_location="cpu")
+    if not isinstance(weight, Mapping):
+        raise TypeError(
+            "Inference checkpoint must contain a model state_dict mapping"
+        )
+    return weight
+
+
+def resolve_expalign_inference_mode(
+    state_dict,
+    requested_mode=EXPALIGN_MODE_AUTO,
+    arch_match_as_aux_loss=None,
+):
+    if requested_mode not in EXPALIGN_MODE_CHOICES:
+        raise ValueError(
+            f"Unsupported ExpAlign inference mode: {requested_mode}"
+        )
+
+    marker = state_dict.get("_match_as_aux_loss_mode")
+    if marker is None:
+        checkpoint_mode = EXPALIGN_MODE_FULL
+        legacy_checkpoint = True
+    else:
+        if not torch.is_tensor(marker) or marker.numel() != 1:
+            raise ValueError("Invalid ExpAlign checkpoint decoder-mode marker")
+        marker_value = int(marker.item())
+        if marker_value not in (0, 1):
+            raise ValueError(
+                "ExpAlign checkpoint decoder-mode marker must be 0 or 1"
+            )
+        checkpoint_mode = (
+            EXPALIGN_MODE_MATCH_AUX
+            if marker_value == 1 else EXPALIGN_MODE_FULL
+        )
+        legacy_checkpoint = False
+
+    if arch_match_as_aux_loss is not None:
+        arch_mode = (
+            EXPALIGN_MODE_MATCH_AUX
+            if bool(arch_match_as_aux_loss) else EXPALIGN_MODE_FULL
+        )
+        if arch_mode != checkpoint_mode:
+            raise ValueError(
+                "ExpAlign architecture/checkpoint mode mismatch: architecture "
+                f"requests {arch_mode}, checkpoint is {checkpoint_mode}."
+            )
+
+    if (
+        requested_mode != EXPALIGN_MODE_AUTO
+        and requested_mode != checkpoint_mode
+    ):
+        raise ValueError(
+            "ExpAlign CLI/checkpoint mode mismatch: CLI requests "
+            f"{requested_mode}, checkpoint is {checkpoint_mode}."
+        )
+
+    return checkpoint_mode, legacy_checkpoint
+
+
+def load_model_for_inference(
+    model_cls,
+    model_arch,
+    checkpoint,
+    device,
+    expalign_mode=None,
+):
+    weight = _load_weights_on_cpu(checkpoint)
+    resolved_mode = None
+    legacy_checkpoint = False
+    model_arch = dict(model_arch)
+
+    if expalign_mode is not None:
+        arch_mode = model_arch.get("match_as_aux_loss")
+        if "match_as_aux_loss" not in model_arch:
+            arch_mode = None
+        resolved_mode, legacy_checkpoint = resolve_expalign_inference_mode(
+            weight,
+            requested_mode=expalign_mode,
+            arch_match_as_aux_loss=arch_mode,
+        )
+        model_arch["match_as_aux_loss"] = (
+            resolved_mode == EXPALIGN_MODE_MATCH_AUX
+        )
+
+    model = model_cls(**model_arch)
+    model.load_state_dict(weight)
+    del weight
+    model = model.to(device).eval()
+    return model, resolved_mode, legacy_checkpoint
 
 
 def _is_cuda_oom_error(exc):

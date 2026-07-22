@@ -8,6 +8,7 @@
 - Stage II keeps SMILES generation, LG classification, and matching losses.
 - Inference uses token-only beam search. LG prediction and matching are not called.
 - Checkpoints carry a decoder-mode marker. Full and auxiliary-mode weights cannot be loaded across modes; unmarked legacy checkpoints are treated as full ExpAlign.
+- Production inference defaults to `--expalign_mode auto`, loads weights on CPU, resolves the checkpoint mode before model construction, and records the resolved mode in output metadata.
 - The existing explicit-alignment path and the completed four-seed repeat launcher are unchanged.
 
 ## Implemented

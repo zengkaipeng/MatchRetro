@@ -4,7 +4,14 @@ import pytest
 import torch
 
 from model.expalign import ExpAlign
-from utils.inference_tools import beam_search_expalign
+from utils.inference_tools import (
+    EXPALIGN_MODE_AUTO,
+    EXPALIGN_MODE_FULL,
+    EXPALIGN_MODE_MATCH_AUX,
+    beam_search_expalign,
+    load_model_for_inference,
+    resolve_expalign_inference_mode,
+)
 
 
 class _TinyGraph:
@@ -47,6 +54,19 @@ def _make_model(match_as_aux_loss=True):
 
     model.encode = types.MethodType(encode, model)
     return model
+
+
+def _model_arch():
+    return {
+        "model": "gat",
+        "n_words": 7,
+        "encoder_layer": 2,
+        "decoder_layer": 1,
+        "dim": 8,
+        "n_heads": 2,
+        "dropout": 0.0,
+        "max_len": 16,
+    }
 
 
 def _run_tiny_beam(model, use_kv_cache):
@@ -113,3 +133,44 @@ def test_expalign_checkpoint_modes_cannot_be_cross_loaded():
         _make_model(match_as_aux_loss=True).load_state_dict(
             legacy_full_state, strict=False
         )
+
+
+def test_inference_mode_auto_uses_checkpoint_marker():
+    aux_state = _make_model(match_as_aux_loss=True).state_dict()
+    mode, legacy = resolve_expalign_inference_mode(
+        aux_state, requested_mode=EXPALIGN_MODE_AUTO
+    )
+    assert mode == EXPALIGN_MODE_MATCH_AUX
+    assert not legacy
+
+    legacy_full_state = _make_model(match_as_aux_loss=False).state_dict()
+    legacy_full_state.pop("_match_as_aux_loss_mode")
+    mode, legacy = resolve_expalign_inference_mode(
+        legacy_full_state, requested_mode=EXPALIGN_MODE_AUTO
+    )
+    assert mode == EXPALIGN_MODE_FULL
+    assert legacy
+
+    with pytest.raises(ValueError, match="CLI/checkpoint mode mismatch"):
+        resolve_expalign_inference_mode(
+            aux_state, requested_mode=EXPALIGN_MODE_FULL
+        )
+
+
+def test_inference_loader_builds_mode_from_checkpoint(tmp_path):
+    checkpoint = tmp_path / "aux_model.pth"
+    torch.save(
+        _make_model(match_as_aux_loss=True).state_dict(), checkpoint
+    )
+
+    model, mode, legacy = load_model_for_inference(
+        ExpAlign,
+        _model_arch(),
+        checkpoint,
+        torch.device("cpu"),
+        expalign_mode=EXPALIGN_MODE_AUTO,
+    )
+
+    assert model.match_as_aux_loss
+    assert mode == EXPALIGN_MODE_MATCH_AUX
+    assert not legacy

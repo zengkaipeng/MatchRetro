@@ -21,7 +21,14 @@ from utils.data_utils import (
     load_inference_data,
 )
 from utils.tokenlizer import DEFAULT_SP
-from utils.inference_tools import beam_search_expalign, beam_search_ualign
+from utils.inference_tools import (
+    EXPALIGN_MODE_AUTO,
+    EXPALIGN_MODE_CHOICES,
+    EXPALIGN_MODE_MATCH_AUX,
+    beam_search_expalign,
+    beam_search_ualign,
+    load_model_for_inference,
+)
 from utils.rerank import rerank_predictions
 
 
@@ -139,9 +146,15 @@ if __name__ == "__main__":
         help="disable KV cache in decoding and recompute decoder states each step",
     )
     parser.add_argument(
+        "--expalign_mode",
+        choices=EXPALIGN_MODE_CHOICES,
+        default=EXPALIGN_MODE_AUTO,
+        help="ExpAlign decoder mode; auto reads the checkpoint marker",
+    )
+    parser.add_argument(
         "--match_as_aux_loss",
         action="store_true",
-        help="use token-only ExpAlign decoding; LG and matching stay auxiliary during training",
+        help="deprecated alias for --expalign_mode match_aux",
     )
     parser.add_argument(
         "--write_every", type=int, default=1000,
@@ -182,23 +195,52 @@ if __name__ == "__main__":
     sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
     tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     model_arch["n_words"] = tokenizer.get_token_size()
-    if args.model_type == "expalign":
-        model_arch["match_as_aux_loss"] = bool(
-            model_arch.get("match_as_aux_loss", False) or args.match_as_aux_loss
-        )
+
+    requested_expalign_mode = args.expalign_mode
+    if args.match_as_aux_loss:
+        if requested_expalign_mode not in (
+            EXPALIGN_MODE_AUTO, EXPALIGN_MODE_MATCH_AUX
+        ):
+            raise ValueError(
+                "--match_as_aux_loss conflicts with --expalign_mode full"
+            )
+        requested_expalign_mode = EXPALIGN_MODE_MATCH_AUX
+
+    print(f"[INFO] Loading model weight in {args.checkpoint}")
 
     if args.model_type == "ualign":
-        model = UAlign(**model_arch).to(device).eval()
+        if requested_expalign_mode != EXPALIGN_MODE_AUTO:
+            raise ValueError("--expalign_mode only applies to ExpAlign")
+        model, resolved_mode, legacy_checkpoint = load_model_for_inference(
+            UAlign, model_arch, args.checkpoint, device
+        )
     else:
-        model = ExpAlign(**model_arch).to(device).eval()
-        if tokenizer.token_to_atom is None:
+        model, resolved_mode, legacy_checkpoint = load_model_for_inference(
+            ExpAlign,
+            model_arch,
+            args.checkpoint,
+            device,
+            expalign_mode=requested_expalign_mode,
+        )
+        if (
+            resolved_mode != EXPALIGN_MODE_MATCH_AUX
+            and tokenizer.token_to_atom is None
+        ):
             raise ValueError(
                 "ExpAlign inference requires tokenizer with token_to_atom"
             )
+        print(
+            f"[INFO] Resolved ExpAlign mode: {resolved_mode}"
+            + (" (legacy checkpoint)" if legacy_checkpoint else "")
+        )
+        if resolved_mode == EXPALIGN_MODE_MATCH_AUX:
+            print(
+                "[INFO] Token-only decoding uses beam_size; "
+                "beam_token and beam_match are ignored."
+            )
 
-    print(f"[INFO] Loading model weight in {args.checkpoint}")
-    weight = torch.load(args.checkpoint, map_location=device)
-    model.load_state_dict(weight)
+    args.resolved_expalign_mode = resolved_mode
+    args.match_as_aux_loss = resolved_mode == EXPALIGN_MODE_MATCH_AUX
 
     print("[INFO] padding index", tokenizer.token2idx["<PAD>"])
     print("[INFO] end_idx", tokenizer.token2idx["<END>"])
@@ -219,10 +261,13 @@ if __name__ == "__main__":
         aug_time=args.aug_time,
         rxn_class=clas if use_rxn_class else None,
     )
+    use_explicit_alignment = (
+        args.model_type == "expalign"
+        and resolved_mode != EXPALIGN_MODE_MATCH_AUX
+    )
     collate_fn = (
         col_fn_Inference_expalign
-        if args.model_type == "expalign"
-        else col_fn_Inference
+        if use_explicit_alignment else col_fn_Inference
     )
     loader = DataLoader(
         dataset,
@@ -239,7 +284,11 @@ if __name__ == "__main__":
     for batch_id, batch in enumerate(tqdm(loader)):
         try:
             if args.model_type == "expalign":
-                data, st, atom_syms, rinfo = batch
+                if use_explicit_alignment:
+                    data, st, atom_syms, rinfo = batch
+                else:
+                    data, st, rinfo = batch
+                    atom_syms = None
                 answers = beam_search_expalign(
                     model=model,
                     prod=data,
