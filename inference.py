@@ -177,6 +177,27 @@ if __name__ == "__main__":
         default=0.1,
         help="alpha used by ensemble reciprocal-rank scoring",
     )
+    parser.add_argument(
+        "--scilence",
+        action="store_true",
+        help="disable inference progress bars",
+    )
+    parser.add_argument(
+        "--allow_repeated_memory_match",
+        action="store_true",
+        help=(
+            "allow a product-memory node to be matched more than once while "
+            "retaining element and padding masks"
+        ),
+    )
+    parser.add_argument(
+        "--disable_memory_dfs_pe",
+        action="store_true",
+        help=(
+            "disable DFS-order positional encoding on encoder memory only; "
+            "decoder matched-index positional encoding remains enabled"
+        ),
+    )
     args = parser.parse_args()
     print(args)
 
@@ -195,6 +216,18 @@ if __name__ == "__main__":
     sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
     tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     model_arch["n_words"] = tokenizer.get_token_size()
+
+    if args.model_type != "expalign" and (
+        args.allow_repeated_memory_match or args.disable_memory_dfs_pe
+    ):
+        raise ValueError(
+            "memory-match and memory-DFS-PE switches only apply to ExpAlign"
+        )
+    if args.model_type == "expalign":
+        if args.disable_memory_dfs_pe:
+            model_arch["with_memory_dfs_pe"] = False
+        else:
+            model_arch.setdefault("with_memory_dfs_pe", True)
 
     requested_expalign_mode = args.expalign_mode
     if args.match_as_aux_loss:
@@ -241,13 +274,21 @@ if __name__ == "__main__":
 
     args.resolved_expalign_mode = resolved_mode
     args.match_as_aux_loss = resolved_mode == EXPALIGN_MODE_MATCH_AUX
+    args.memory_dfs_pe_enabled = bool(
+        model_arch.get("with_memory_dfs_pe", True)
+    )
+    if args.allow_repeated_memory_match and args.match_as_aux_loss:
+        raise ValueError(
+            "--allow_repeated_memory_match requires full explicit-alignment "
+            "inference"
+        )
 
     print("[INFO] padding index", tokenizer.token2idx["<PAD>"])
     print("[INFO] end_idx", tokenizer.token2idx["<END>"])
 
     prods, clas, rxns, si, ei = load_inference_data(
         args.data_path,
-        verbose=True,
+        verbose=not args.scilence,
         start_id=args.start_id,
         end_id=args.end_id,
         return_range=True,
@@ -281,7 +322,7 @@ if __name__ == "__main__":
     os.makedirs(args.output_dir, exist_ok=True)
     out_name = os.path.join(args.output_dir, f"{si}-{ei}.json")
 
-    for batch_id, batch in enumerate(tqdm(loader)):
+    for batch_id, batch in enumerate(tqdm(loader, disable=args.scilence)):
         try:
             if args.model_type == "expalign":
                 if use_explicit_alignment:
@@ -303,6 +344,9 @@ if __name__ == "__main__":
                     end_token="<END>",
                     pad_token="<PAD>",
                     use_kv_cache=not args.disable_kv_cache,
+                    allow_repeated_memory_match=(
+                        args.allow_repeated_memory_match
+                    ),
                 )
             else:
                 data, st, rinfo = batch

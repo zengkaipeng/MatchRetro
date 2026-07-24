@@ -74,6 +74,18 @@ if __name__ == "__main__":
         help="smiles randomization probability for train split",
     )
     parser.add_argument(
+        "--atom_mapping_noise_ratio",
+        type=float,
+        default=0.0,
+        help="fraction of training reactions with randomized product atom maps",
+    )
+    parser.add_argument(
+        "--atom_mapping_swap_ratio",
+        type=float,
+        default=0.1,
+        help="approximate fraction of product atoms affected in a noisy reaction",
+    )
+    parser.add_argument(
         "--cls_weight", type=float, default=1.0, help="weight for cls loss"
     )
     parser.add_argument(
@@ -176,6 +188,14 @@ if __name__ == "__main__":
             train_df, context="train split", num_class=num_class
         ) if use_rxn_class else None,
         aug_prob=args.smiles_aug_prob,
+        atom_mapping_noise_ratio=args.atom_mapping_noise_ratio,
+        atom_mapping_swap_ratio=args.atom_mapping_swap_ratio,
+        atom_mapping_noise_seed=args.seed,
+    )
+    print(
+        "[INFO] Atom-mapping noise: "
+        f"{train_set.atom_mapping_noisy_count}/{len(train_set)} "
+        "training reactions"
     )
     val_set = RetroDataset2DExpAlign(
         rxns=val_df["reactants>reagents>production"].tolist(),

@@ -73,7 +73,11 @@ def main_worker(args, tokenizer, model_arch):
         with open(args.valid_data_path) as fin:
             valid_smiles = json.load(fin)
 
-        train_set = TransDataset(train_moles, train_reac)
+        train_set = TransDataset(
+            train_moles,
+            train_reac,
+            smiles_aug_prob=args.smiles_aug_prob,
+        )
         test_set = SimpleSeqEvalDataset(valid_smiles)
 
         train_sampler = DistributedSampler(train_set, shuffle=True)
@@ -236,6 +240,15 @@ if __name__ == "__main__":
         help="early stop window size (effective when >=5)",
     )
     parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
+    parser.add_argument(
+        "--smiles_aug_prob",
+        type=float,
+        default=1.0,
+        help=(
+            "SMILES traversal-randomization probability for Stage-I training; "
+            "random molecule concatenation remains enabled"
+        ),
+    )
     parser.add_argument(
         "--weight_match",
         type=float,

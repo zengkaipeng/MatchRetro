@@ -6,9 +6,15 @@ debug_one_batch.py
 data_processing/uspto_full_datacheck.py
 debug_data/
 run_scripts/
+run_scripts_self_dist/
 results/
 temp.txt
+temp_full.txt
+temp_mit.txt
+temp_50k_cls.txt
 debug_data/uspto_mit_datacheck/
 data_processing/uspto_mit_datacheck.py
 analysis/
 tests/
+docs/
+rebuttal_tools/

@@ -6,7 +6,7 @@ import random
 from numba import njit
 from rdkit import Chem
 from .graph_utils import smiles2graph
-from .chemistry_parse import get_aligned_r_from_p
+from .chemistry_parse import get_aligned_r_from_p, randomize_product_atom_maps
 
 
 def floyd(edge_index, num_nodes):
@@ -101,11 +101,14 @@ def col_fn_2dgraph(data_batch):
 
 
 class TransDataset(torch.utils.data.Dataset):
-    def __init__(self, smiles, reacts):
+    def __init__(self, smiles, reacts, smiles_aug_prob=1.0):
         super(TransDataset, self).__init__()
+        if not 0.0 <= smiles_aug_prob <= 1.0:
+            raise ValueError("smiles_aug_prob must be between 0 and 1")
         self.smiles = smiles
         self.reacts = reacts
         self.offset = len(self.smiles)
+        self.smiles_aug_prob = smiles_aug_prob
 
     def __len__(self):
         return len(self.smiles) + len(self.reacts)
@@ -136,13 +139,24 @@ class TransDataset(torch.utils.data.Dataset):
             concat_smi = self._try_concat_smiles(smi)
             if concat_smi is not None:
                 return concat_smi
-        return self._randomize_single_smiles(smi)
+        if self.smiles_aug_prob >= 1.0 or (
+            self.smiles_aug_prob > 0.0
+            and random.random() < self.smiles_aug_prob
+        ):
+            return self._randomize_single_smiles(smi)
+        return smi
 
     def random_react(self, smi):
         y = []
         for x in smi.split('.'):
-            mol = Chem.MolFromSmiles(x)
-            y.append(Chem.MolToSmiles(mol, doRandom=True))
+            if self.smiles_aug_prob >= 1.0 or (
+                self.smiles_aug_prob > 0.0
+                and random.random() < self.smiles_aug_prob
+            ):
+                mol = Chem.MolFromSmiles(x)
+                y.append(Chem.MolToSmiles(mol, doRandom=True))
+            else:
+                y.append(x)
         random.shuffle(y)
         return '.'.join(y)
 
@@ -242,8 +256,68 @@ def col_fn_retro(data_batch):
 
 
 class RetroDataset2DExpAlign(RetroDataset2D):
+    def __init__(
+        self,
+        rxns,
+        aug_prob=0,
+        rxn_class=None,
+        atom_mapping_noise_ratio=0.0,
+        atom_mapping_swap_ratio=0.1,
+        atom_mapping_noise_seed=0,
+    ):
+        super(RetroDataset2DExpAlign, self).__init__(
+            rxns=rxns,
+            aug_prob=aug_prob,
+            rxn_class=rxn_class,
+        )
+        if not 0 <= atom_mapping_noise_ratio <= 1:
+            raise ValueError(
+                "atom_mapping_noise_ratio must be between 0 and 1"
+            )
+        if not 0 <= atom_mapping_swap_ratio <= 1:
+            raise ValueError(
+                "atom_mapping_swap_ratio must be between 0 and 1"
+            )
+
+        self.atom_mapping_noise_ratio = atom_mapping_noise_ratio
+        self.atom_mapping_swap_ratio = atom_mapping_swap_ratio
+        self._noisy_products = {}
+
+        target_count = int(len(self.rxns) * atom_mapping_noise_ratio + 0.5)
+        if target_count > 0:
+            rng = random.Random(atom_mapping_noise_seed)
+            candidate_indices = list(range(len(self.rxns)))
+            rng.shuffle(candidate_indices)
+            for index in candidate_indices:
+                _, product = self.rxns[index].split('>>')
+                noisy_product, changed_atoms = randomize_product_atom_maps(
+                    product,
+                    swap_ratio=atom_mapping_swap_ratio,
+                    rng=rng,
+                )
+                if changed_atoms == 0:
+                    continue
+                self._noisy_products[index] = noisy_product
+                if len(self._noisy_products) == target_count:
+                    break
+
+            if len(self._noisy_products) != target_count:
+                raise ValueError(
+                    "Could not construct the requested atom-mapping noise "
+                    f"for {target_count}/{len(self.rxns)} reactions; only "
+                    f"{len(self._noisy_products)} products contain a "
+                    "same-element atom pair"
+                )
+
+        self.atom_mapping_noisy_indices = frozenset(self._noisy_products)
+
+    @property
+    def atom_mapping_noisy_count(self):
+        return len(self._noisy_products)
+
     def __getitem__(self, index):
         reac, prod = self.rxns[index].split('>>')
+        prod = self._noisy_products.get(index, prod)
         this_prod, this_reac, reac_am_info = \
             self.get_random_aligned_r_p(reac, prod, return_reac_am=True)
         graph, prod_am_idx = smiles2graph(this_prod, with_amap=True)

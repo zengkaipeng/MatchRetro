@@ -512,6 +512,7 @@ class ExpAlign(torch.nn.Module):
         memory_symbol_idx,
         memory_padding,
         occupied,
+        allow_repeated_memory_match=False,
     ):
         mem_sym = memory_symbol_idx[belong]
         eq_mask = mem_sym == last_atom_sym_idx.unsqueeze(-1)
@@ -519,7 +520,8 @@ class ExpAlign(torch.nn.Module):
         eq_mask = torch.logical_and(
             eq_mask, torch.logical_not(memory_padding[belong])
         )
-        eq_mask = torch.logical_and(eq_mask, torch.logical_not(occupied))
+        if not allow_repeated_memory_match:
+            eq_mask = torch.logical_and(eq_mask, torch.logical_not(occupied))
         return eq_mask
 
     @torch.no_grad()
@@ -534,6 +536,7 @@ class ExpAlign(torch.nn.Module):
         end_idx,
         max_len=400,
         use_kv_cache=True,
+        allow_repeated_memory_match=False,
     ):
         memory, memory_padding = self.encode(G)
         device = memory.device
@@ -639,10 +642,11 @@ class ExpAlign(torch.nn.Module):
                 eq_mask,
                 torch.logical_not(mem_pad).unsqueeze(1)
             )
-            eq_mask = torch.logical_and(
-                eq_mask,
-                torch.logical_not(occ_alive).unsqueeze(1)
-            )
+            if not allow_repeated_memory_match:
+                eq_mask = torch.logical_and(
+                    eq_mask,
+                    torch.logical_not(occ_alive).unsqueeze(1)
+                )
             has_eq = torch.any(eq_mask, dim=-1)
             no_valid_eq = torch.logical_and(atom_cand, torch.logical_not(has_eq))
             cand_pos[no_valid_eq] = -2
@@ -820,6 +824,7 @@ class ExpAlign(torch.nn.Module):
         left_parenthesis_idx=-1,
         right_parenthesis_idx=-1,
         use_kv_cache=True,
+        allow_repeated_memory_match=False,
     ):
         if (
             (left_parenthesis_idx != -1 and right_parenthesis_idx == -1)
@@ -1034,6 +1039,7 @@ class ExpAlign(torch.nn.Module):
                     memory_symbol_idx,
                     memory_padding,
                     occupied[atom_parent],
+                    allow_repeated_memory_match=allow_repeated_memory_match,
                 )
                 can_match = torch.any(eq_mask, dim=-1)
 

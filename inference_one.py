@@ -128,6 +128,22 @@ if __name__ == "__main__":
         help="deprecated alias for --expalign_mode match_aux",
     )
     parser.add_argument(
+        "--allow_repeated_memory_match",
+        action="store_true",
+        help=(
+            "allow a product-memory node to be matched more than once while "
+            "retaining element and padding masks"
+        ),
+    )
+    parser.add_argument(
+        "--disable_memory_dfs_pe",
+        action="store_true",
+        help=(
+            "disable DFS-order positional encoding on encoder memory only; "
+            "decoder matched-index positional encoding remains enabled"
+        ),
+    )
+    parser.add_argument(
         "--output_json",
         type=str,
         default="",
@@ -169,6 +185,18 @@ if __name__ == "__main__":
     sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
     tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     model_arch["n_words"] = tokenizer.get_token_size()
+
+    if args.model_type != "expalign" and (
+        args.allow_repeated_memory_match or args.disable_memory_dfs_pe
+    ):
+        raise ValueError(
+            "memory-match and memory-DFS-PE switches only apply to ExpAlign"
+        )
+    if args.model_type == "expalign":
+        if args.disable_memory_dfs_pe:
+            model_arch["with_memory_dfs_pe"] = False
+        else:
+            model_arch.setdefault("with_memory_dfs_pe", True)
 
     requested_expalign_mode = args.expalign_mode
     if args.match_as_aux_loss:
@@ -222,6 +250,14 @@ if __name__ == "__main__":
 
     args.resolved_expalign_mode = resolved_mode
     args.match_as_aux_loss = resolved_mode == EXPALIGN_MODE_MATCH_AUX
+    args.memory_dfs_pe_enabled = bool(
+        model_arch.get("with_memory_dfs_pe", True)
+    )
+    if args.allow_repeated_memory_match and args.match_as_aux_loss:
+        raise ValueError(
+            "--allow_repeated_memory_match requires full explicit-alignment "
+            "inference"
+        )
 
     rxn_class = args.input_class if use_rxn_class else None
     raw_info = {
@@ -273,6 +309,7 @@ if __name__ == "__main__":
             end_token="<END>",
             pad_token="<PAD>",
             use_kv_cache=not args.disable_kv_cache,
+            allow_repeated_memory_match=args.allow_repeated_memory_match,
         )
     else:
         data, st, _ = batch
