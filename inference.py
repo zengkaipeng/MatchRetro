@@ -21,15 +21,8 @@ from utils.data_utils import (
     load_inference_data,
 )
 from utils.tokenlizer import DEFAULT_SP
-from utils.inference_tools import (
-    EXPALIGN_MODE_AUTO,
-    EXPALIGN_MODE_CHOICES,
-    EXPALIGN_MODE_MATCH_AUX,
-    beam_search_expalign,
-    beam_search_ualign,
-    load_model_for_inference,
-)
-from utils.rerank import rerank_predictions
+from utils.inference_tools import beam_search_expalign, beam_search_ualign
+from utils.rerank import get_rank_compute, rerank_predictions
 
 
 def _is_cuda_oom_error(exc):
@@ -146,59 +139,17 @@ if __name__ == "__main__":
         help="disable KV cache in decoding and recompute decoder states each step",
     )
     parser.add_argument(
-        "--expalign_mode",
-        choices=EXPALIGN_MODE_CHOICES,
-        default=EXPALIGN_MODE_AUTO,
-        help="ExpAlign decoder mode; auto reads the checkpoint marker",
-    )
-    parser.add_argument(
-        "--match_as_aux_loss",
-        action="store_true",
-        help="deprecated alias for --expalign_mode match_aux",
-    )
-    parser.add_argument(
         "--write_every", type=int, default=1000,
         help="flush interval for saving intermediate results"
-    )
-    parser.add_argument(
-        "--rank_compute",
-        type=str,
-        default="log_logits",
-        choices=["log_logits", "ensemble"],
-        help=(
-            "how to combine augmented predictions: "
-            "log_logits sums probabilities, ensemble uses reciprocal-rank "
-            "voting after per-augmentation canonical merging"
-        ),
     )
     parser.add_argument(
         "--score_alpha",
         type=float,
         default=0.1,
-        help="alpha used by ensemble reciprocal-rank scoring",
-    )
-    parser.add_argument(
-        "--scilence",
-        action="store_true",
-        help="disable inference progress bars",
-    )
-    parser.add_argument(
-        "--allow_repeated_memory_match",
-        action="store_true",
-        help=(
-            "allow a product-memory node to be matched more than once while "
-            "retaining element and padding masks"
-        ),
-    )
-    parser.add_argument(
-        "--disable_memory_dfs_pe",
-        action="store_true",
-        help=(
-            "disable DFS-order positional encoding on encoder memory only; "
-            "decoder matched-index positional encoding remains enabled"
-        ),
+        help="ensemble reciprocal-rank alpha used when aug_time > 1",
     )
     args = parser.parse_args()
+    args.rank_compute = get_rank_compute(args.aug_time)
     print(args)
 
     if not torch.cuda.is_available() or args.device < 0:
@@ -217,78 +168,25 @@ if __name__ == "__main__":
     tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
     model_arch["n_words"] = tokenizer.get_token_size()
 
-    if args.model_type != "expalign" and (
-        args.allow_repeated_memory_match or args.disable_memory_dfs_pe
-    ):
-        raise ValueError(
-            "memory-match and memory-DFS-PE switches only apply to ExpAlign"
-        )
-    if args.model_type == "expalign":
-        if args.disable_memory_dfs_pe:
-            model_arch["with_memory_dfs_pe"] = False
-        else:
-            model_arch.setdefault("with_memory_dfs_pe", True)
-
-    requested_expalign_mode = args.expalign_mode
-    if args.match_as_aux_loss:
-        if requested_expalign_mode not in (
-            EXPALIGN_MODE_AUTO, EXPALIGN_MODE_MATCH_AUX
-        ):
-            raise ValueError(
-                "--match_as_aux_loss conflicts with --expalign_mode full"
-            )
-        requested_expalign_mode = EXPALIGN_MODE_MATCH_AUX
-
-    print(f"[INFO] Loading model weight in {args.checkpoint}")
-
     if args.model_type == "ualign":
-        if requested_expalign_mode != EXPALIGN_MODE_AUTO:
-            raise ValueError("--expalign_mode only applies to ExpAlign")
-        model, resolved_mode, legacy_checkpoint = load_model_for_inference(
-            UAlign, model_arch, args.checkpoint, device
-        )
+        model = UAlign(**model_arch).to(device).eval()
     else:
-        model, resolved_mode, legacy_checkpoint = load_model_for_inference(
-            ExpAlign,
-            model_arch,
-            args.checkpoint,
-            device,
-            expalign_mode=requested_expalign_mode,
-        )
-        if (
-            resolved_mode != EXPALIGN_MODE_MATCH_AUX
-            and tokenizer.token_to_atom is None
-        ):
+        model = ExpAlign(**model_arch).to(device).eval()
+        if tokenizer.token_to_atom is None:
             raise ValueError(
                 "ExpAlign inference requires tokenizer with token_to_atom"
             )
-        print(
-            f"[INFO] Resolved ExpAlign mode: {resolved_mode}"
-            + (" (legacy checkpoint)" if legacy_checkpoint else "")
-        )
-        if resolved_mode == EXPALIGN_MODE_MATCH_AUX:
-            print(
-                "[INFO] Token-only decoding uses beam_size; "
-                "beam_token and beam_match are ignored."
-            )
 
-    args.resolved_expalign_mode = resolved_mode
-    args.match_as_aux_loss = resolved_mode == EXPALIGN_MODE_MATCH_AUX
-    args.memory_dfs_pe_enabled = bool(
-        model_arch.get("with_memory_dfs_pe", True)
-    )
-    if args.allow_repeated_memory_match and args.match_as_aux_loss:
-        raise ValueError(
-            "--allow_repeated_memory_match requires full explicit-alignment "
-            "inference"
-        )
+    print(f"[INFO] Loading model weight in {args.checkpoint}")
+    weight = torch.load(args.checkpoint, map_location=device)
+    model.load_state_dict(weight)
 
     print("[INFO] padding index", tokenizer.token2idx["<PAD>"])
     print("[INFO] end_idx", tokenizer.token2idx["<END>"])
 
     prods, clas, rxns, si, ei = load_inference_data(
         args.data_path,
-        verbose=not args.scilence,
+        verbose=True,
         start_id=args.start_id,
         end_id=args.end_id,
         return_range=True,
@@ -302,13 +200,10 @@ if __name__ == "__main__":
         aug_time=args.aug_time,
         rxn_class=clas if use_rxn_class else None,
     )
-    use_explicit_alignment = (
-        args.model_type == "expalign"
-        and resolved_mode != EXPALIGN_MODE_MATCH_AUX
-    )
     collate_fn = (
         col_fn_Inference_expalign
-        if use_explicit_alignment else col_fn_Inference
+        if args.model_type == "expalign"
+        else col_fn_Inference
     )
     loader = DataLoader(
         dataset,
@@ -322,14 +217,10 @@ if __name__ == "__main__":
     os.makedirs(args.output_dir, exist_ok=True)
     out_name = os.path.join(args.output_dir, f"{si}-{ei}.json")
 
-    for batch_id, batch in enumerate(tqdm(loader, disable=args.scilence)):
+    for batch_id, batch in enumerate(tqdm(loader)):
         try:
             if args.model_type == "expalign":
-                if use_explicit_alignment:
-                    data, st, atom_syms, rinfo = batch
-                else:
-                    data, st, rinfo = batch
-                    atom_syms = None
+                data, st, atom_syms, rinfo = batch
                 answers = beam_search_expalign(
                     model=model,
                     prod=data,
@@ -344,9 +235,6 @@ if __name__ == "__main__":
                     end_token="<END>",
                     pad_token="<PAD>",
                     use_kv_cache=not args.disable_kv_cache,
-                    allow_repeated_memory_match=(
-                        args.allow_repeated_memory_match
-                    ),
                 )
             else:
                 data, st, rinfo = batch

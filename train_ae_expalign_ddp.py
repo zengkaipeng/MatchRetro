@@ -73,11 +73,7 @@ def main_worker(args, tokenizer, model_arch):
         with open(args.valid_data_path) as fin:
             valid_smiles = json.load(fin)
 
-        train_set = TransDataset(
-            train_moles,
-            train_reac,
-            smiles_aug_prob=args.smiles_aug_prob,
-        )
+        train_set = TransDataset(train_moles, train_reac)
         test_set = SimpleSeqEvalDataset(valid_smiles)
 
         train_sampler = DistributedSampler(train_set, shuffle=True)
@@ -241,31 +237,14 @@ if __name__ == "__main__":
     )
     parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
     parser.add_argument(
-        "--smiles_aug_prob",
-        type=float,
-        default=1.0,
-        help=(
-            "SMILES traversal-randomization probability for Stage-I training; "
-            "random molecule concatenation remains enabled"
-        ),
-    )
-    parser.add_argument(
         "--weight_match",
         type=float,
         default=1.0,
         help="weight for match loss in stage-I (AE) training",
     )
     parser.add_argument(
-        "--match_as_aux_loss",
-        action="store_true",
-        help=(
-            "train matching as an auxiliary objective without decoder-side "
-            "symbol, LG, or matched-position embeddings"
-        ),
-    )
-    parser.add_argument(
         "--base_log",
-        default="log_expalign_ae",
+        default="log_expaling_ae",
         type=str,
         help="base directory for logs/checkpoints",
     )
@@ -356,7 +335,6 @@ if __name__ == "__main__":
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
     model_arch["n_class"] = None
-    model_arch["match_as_aux_loss"] = args.match_as_aux_loss
 
     fix_seed(args.seed)
     main_worker(args, tokenizer, model_arch)

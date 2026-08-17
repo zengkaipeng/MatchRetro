@@ -66,15 +66,7 @@ if __name__ == "__main__":
         help="weight for match loss in stage-I (AE) training"
     )
     parser.add_argument(
-        "--match_as_aux_loss",
-        action="store_true",
-        help=(
-            "train matching as an auxiliary objective without decoder-side "
-            "symbol, LG, or matched-position embeddings"
-        ),
-    )
-    parser.add_argument(
-        "--base_log", default="log_expalign_ae", type=str,
+        "--base_log", default="log_expaling_ae", type=str,
         help="base directory for logs/checkpoints"
     )
     parser.add_argument(
@@ -140,7 +132,6 @@ if __name__ == "__main__":
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
     model_arch["n_class"] = None
-    model_arch["match_as_aux_loss"] = args.match_as_aux_loss
 
     log_dir, model_dir, token_dir = create_log_model(
         args, model_arch.get("model", None)

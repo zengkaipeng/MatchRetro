@@ -5,6 +5,18 @@ from rdkit import Chem
 from .chemistry_parse import cano_mol
 
 
+RANK_COMPUTE_LOG_LOGITS = "log_logits"
+RANK_COMPUTE_ENSEMBLE = "ensemble"
+
+
+def get_rank_compute(aug_time):
+    if aug_time <= 0:
+        raise ValueError("aug_time must be positive")
+    if aug_time == 1:
+        return RANK_COMPUTE_LOG_LOGITS
+    return RANK_COMPUTE_ENSEMBLE
+
+
 def _canonicalize_smiles(smi):
     mol = Chem.MolFromSmiles(smi)
     if mol is None:
@@ -70,13 +82,13 @@ def rerank_ensemble(predictions, canonicalize=True, score_alpha=1.0):
 
 def rerank_predictions(
     predictions,
-    rank_compute="log_logits",
+    rank_compute,
     canonicalize=True,
     score_alpha=0.1,
 ):
-    if rank_compute == "log_logits":
+    if rank_compute == RANK_COMPUTE_LOG_LOGITS:
         return rerank_log_logits(predictions, canonicalize=canonicalize)
-    if rank_compute == "ensemble":
+    if rank_compute == RANK_COMPUTE_ENSEMBLE:
         return rerank_ensemble(
             predictions,
             canonicalize=canonicalize,

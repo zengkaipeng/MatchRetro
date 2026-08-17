@@ -74,30 +74,10 @@ if __name__ == "__main__":
         help="smiles randomization probability for train split",
     )
     parser.add_argument(
-        "--atom_mapping_noise_ratio",
-        type=float,
-        default=0.0,
-        help="fraction of training reactions with randomized product atom maps",
-    )
-    parser.add_argument(
-        "--atom_mapping_swap_ratio",
-        type=float,
-        default=0.1,
-        help="approximate fraction of product atoms affected in a noisy reaction",
-    )
-    parser.add_argument(
         "--cls_weight", type=float, default=1.0, help="weight for cls loss"
     )
     parser.add_argument(
         "--match_weight", type=float, default=1.0, help="weight for match loss"
-    )
-    parser.add_argument(
-        "--match_as_aux_loss",
-        action="store_true",
-        help=(
-            "keep LG and matching losses as auxiliary objectives while "
-            "removing all decoder-side explicit-alignment embeddings"
-        ),
     )
     parser.add_argument(
         "--base_log", default="log_expalign", type=str,
@@ -175,7 +155,6 @@ if __name__ == "__main__":
 
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
-    model_arch["match_as_aux_loss"] = args.match_as_aux_loss
 
     train_df = _read_split(args.data_path, "train")
     val_df = _read_split(args.data_path, "val")
@@ -188,14 +167,6 @@ if __name__ == "__main__":
             train_df, context="train split", num_class=num_class
         ) if use_rxn_class else None,
         aug_prob=args.smiles_aug_prob,
-        atom_mapping_noise_ratio=args.atom_mapping_noise_ratio,
-        atom_mapping_swap_ratio=args.atom_mapping_swap_ratio,
-        atom_mapping_noise_seed=args.seed,
-    )
-    print(
-        "[INFO] Atom-mapping noise: "
-        f"{train_set.atom_mapping_noisy_count}/{len(train_set)} "
-        "training reactions"
     )
     val_set = RetroDataset2DExpAlign(
         rxns=val_df["reactants>reagents>production"].tolist(),
@@ -258,8 +229,7 @@ if __name__ == "__main__":
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
 
-    selection_metric = "token_acc" if args.match_as_aux_loss else "overall_acc"
-    best_primary, best_ep = None, None
+    best_overall, best_ep = None, None
     metric_best_val = {
         "token_acc": -1.0,
         "cls_acc": -1.0,
@@ -345,21 +315,16 @@ if __name__ == "__main__":
                     metric_best_val[k] = v
                     metric_best_ep[k] = ep
 
-            current_primary = valid_metric[selection_metric]
-            if best_primary is None or current_primary > best_primary:
-                best_primary, best_ep = current_primary, ep
+            if best_overall is None or valid_metric["overall_acc"] > best_overall:
+                best_overall, best_ep = valid_metric["overall_acc"], ep
                 torch.save(model.state_dict(), model_dir)
 
         if (
             args.early_stop >= 5
             and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            early_stop_metrics = (
-                {selection_metric: metric_best_ep[selection_metric]}
-                if args.match_as_aux_loss else metric_best_ep
-            )
             if should_early_stop_by_best_epoch(
-                early_stop_metrics, ep, args.early_stop
+                metric_best_ep, ep, args.early_stop
             ):
                 break
 
