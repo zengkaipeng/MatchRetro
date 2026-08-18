@@ -23,11 +23,11 @@ Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended f
 
 ## 2. Choose where the environment lives
 
-Use either a Conda environment name or an explicit filesystem path. Do not pass both options in the same command.
+Use either a Conda environment name or an explicit filesystem path. Do not pass both options in the same command. The names and paths below are examples; replace them with values suitable for your system.
 
-### Named environment
+### Example: named environment
 
-This is equivalent to creating an environment with `conda create -n NAME`:
+Choose any valid Conda environment name. For example, the following command creates or reuses an environment named `matchretro-inference`; it is equivalent to creating an environment with `conda create -n matchretro-inference`:
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -35,15 +35,15 @@ bash scripts/setup_environment.sh \
   --rdkit-profile official
 ```
 
-Activate it later with:
+Activate it later using the name you selected:
 
 ```bash
 conda activate matchretro-inference
 ```
 
-### Prefix environment
+### Example: prefix environment
 
-Use a prefix when environments should live on a particular disk or inside a project-owned environment directory:
+Choose any suitable prefix path under a writable parent directory when the environment should live on a particular disk or inside a project-owned environment directory. For example:
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -52,7 +52,7 @@ bash scripts/setup_environment.sh \
   --jobs 8
 ```
 
-Activate it later with its path:
+Activate it later using the path you selected:
 
 ```bash
 conda activate /data/conda-envs/matchretro-training
