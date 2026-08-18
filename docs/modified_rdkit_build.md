@@ -123,13 +123,15 @@ Run `bash scripts/build_rdkit.sh --help` to view the current command-line interf
 | `--build-dir PATH` | `SOURCE/build-matchretro-MODE` | Select the CMake build directory. Existing configuration and build outputs are reused when possible. |
 | `--jobs N` | `8` | Set the parallel worker count used for both CMake compilation and CTest. |
 | `--cmake-arg NAME=VALUE` | None | Add a CMake cache setting for an additional RDKit component. Repeat the option to add more than one setting. The five supported-profile features remain required. |
-| `--fresh` | Disabled | Ask CMake to create a fresh configuration and reselect the available build generator. |
+| `--fresh` | Disabled | Reset and regenerate the CMake configuration and reselect the available build generator. Existing compiled objects may still be reused; this is not a full clean rebuild. |
 | `--skip-ctest` | Disabled | Skip the upstream CTest suite. The focused MatchRetro RDKit smoke test still runs. |
 | `-h`, `--help` | N/A | Print the command-line help and exit. |
 
 ## Build backend and parallelism
 
 Generator selection is automatic. For a new build directory, the builder uses Ninja when `ninja` is available on `PATH`; otherwise it uses Unix Makefiles and host GNU Make. Ninja is optional and changes build speed, not correctness. An existing build directory keeps its previously configured generator unless `--fresh` is passed.
+
+`--fresh` asks CMake to discard its cache and configuration metadata before regenerating the build system. It does not delete the source tree, Conda environment, downloaded archives, complete build directory, or every compiled object. After reconfiguration, Ninja or Make may report that no compilation is needed when the existing objects are still valid. This is intentional: rerunning after an interrupted script should preserve completed work. For a completely independent rebuild, pass a new empty path through `--build-dir` instead of treating `--fresh` as a clean-build option.
 
 The same `--jobs N` value is used for compilation and the upstream test suite:
 

@@ -26,46 +26,33 @@ As dataset, tokenizer, checkpoint, and additional configuration bundles are adde
 
 MatchRetro is tested with Linux, Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs dependencies in stages, and verifies the result. Training and practical inference are GPU workloads; use `--allow-cpu` only for an intentional CPU-only smoke test.
 
-### Quick setup
+### Setup
 
-If you only want to load already-trained checkpoints for inference, select the `official` profile below. It installs the official RDKit package from conda-forge and skips the more complex and time-consuming modified-RDKit C++ compilation:
+Training and aligned-label construction call `Chem.MolToSmilesGivenOrder` and therefore use the MatchRetro-modified RDKit. The following command shows the complete recommended training setup, including the installation location, RDKit installation mode, PyG acceleration packages, and RDKit build parallelism:
 
 ```bash
 bash scripts/setup_environment.sh \
-  -n matchretro-inference \
+  --env-name matchretro-training \
+  --rdkit-profile modified \
+  --install-mode conda \
+  --pyg-extensions always \
+  --jobs 8
+```
+
+If you only want to load already-trained checkpoints for inference, use the `official` profile. It installs official RDKit 2024.09.2 directly from conda-forge and skips the modified-RDKit C++ compilation:
+
+```bash
+bash scripts/setup_environment.sh \
+  --env-name matchretro-inference \
   --rdkit-profile official \
   --pyg-extensions always
 ```
 
-Training-label construction calls `Chem.MolToSmilesGivenOrder` and therefore uses the MatchRetro-modified RDKit:
+The examples use named environments. Replace `--env-name NAME` with `--env-prefix /path/to/environment` when the environment should live on a particular disk; the names and paths are user-selected examples. The two environment selectors are mutually exclusive. Repository-local prefixes under `envs/` are supported, and that directory is ignored so environments are not accidentally committed.
 
-```bash
-bash scripts/setup_environment.sh \
-  -n matchretro-training \
-  --rdkit-profile modified \
-  --install-mode conda \
-  --pyg-extensions always
-```
+The modified build starts from the official RDKit `Release_2024_09` source, applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip), and installs into the selected Conda environment. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. The compiled PyG operators are recommended for both inference and training, although their speed benefit depends on graph size, batch size, and workload.
 
-The training build starts from the official RDKit `Release_2024_09` source and applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip). It is installed into the Conda prefix, so normal downstream commands need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. For a manually assembled checkpoint-only inference environment, the corresponding official package can be installed directly with `conda install conda-forge::rdkit=2024.09.2`.
-
-The compiled PyG operators are recommended for both inference and training. Their speed benefit depends on graph size, batch size, and workload; pass `--pyg-extensions never` only for minimal correctness testing or troubleshooting.
-
-### Environment location and customization
-
-Use `-n/--env-name` for a normal named environment, or `-p/--env-prefix` when the environment should live on a particular disk. The selectors are mutually exclusive:
-
-```bash
-bash scripts/setup_environment.sh \
-  -p /data/conda-envs/matchretro-inference \
-  --rdkit-profile official
-```
-
-Activate a prefix environment with `conda activate /data/conda-envs/matchretro-inference`. Repository-local prefixes such as `-p envs/matchretro-training` are also supported; `envs/` is ignored so the environment is not accidentally committed.
-
-The script is an executable description of the environment and can be adapted to local mirrors, storage layouts, or cluster policies. Keep the matched PyTorch/CUDA/PyG versions together, retain exactly `numpy=1.24.3`, and build the modified RDKit after the other Conda transactions.
-
-See [Environment setup](docs/environment_setup.md) for the complete MatchRetro environment, package order, PyG extensions, verification, and troubleshooting.
+These commands show the recommended configurations. For every setup option—including named versus prefix environments, modified-RDKit installation modes, working and source directories, PyG extensions, parallel jobs, and CPU-only verification—see [Environment setup](docs/environment_setup.md). That guide also documents the package order, verification, and troubleshooting paths.
 
 To compile only the modified RDKit inside an existing Conda environment or another pipeline, see [Modified RDKit build](docs/modified_rdkit_build.md). That standalone path does not install PyTorch, PyG, or Numba.
 

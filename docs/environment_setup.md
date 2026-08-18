@@ -21,77 +21,79 @@ The difference is the RDKit package:
 
 Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended for training and practical inference. The setup checks for a working CUDA device by default.
 
-## 2. Choose an environment location and run setup
+## 2. Run setup
 
-Use either a Conda environment name or an explicit filesystem path. Do not pass both options in the same command. The environment selector and RDKit profile are independent: either `--rdkit-profile official` or `--rdkit-profile modified` can be combined with a name or a prefix. The names and paths below are examples; replace them with values suitable for your system.
-
-### Example: named environment
-
-Choose any valid Conda environment name. For example, the following command creates or reuses an environment named `matchretro-inference`; it is equivalent to creating an environment with `conda create -n matchretro-inference`:
+The following full example creates or reuses a named training environment, installs the modified RDKit into that environment, installs the recommended PyG extensions, and uses eight parallel workers for the RDKit build and tests:
 
 ```bash
 bash scripts/setup_environment.sh \
-  -n matchretro-inference \
+  --env-name matchretro-training \
+  --rdkit-profile modified \
+  --install-mode conda \
+  --pyg-extensions always \
+  --jobs 8
+```
+
+For checkpoint-only inference, select the official RDKit profile instead. No source compilation is performed, so `--install-mode` and `--jobs` do not affect this profile:
+
+```bash
+bash scripts/setup_environment.sh \
+  --env-name matchretro-inference \
   --rdkit-profile official \
   --pyg-extensions always
 ```
 
-Activate it later using the name you selected:
+The names above are examples. Use any valid Conda environment name, or replace `--env-name NAME` with `--env-prefix /path/to/environment` when the environment should live on a particular disk. Activate the result using the same selector value:
 
 ```bash
-conda activate matchretro-inference
+conda activate matchretro-training
+conda activate /path/to/environment
 ```
 
-### Example: prefix environment
-
-Choose any suitable prefix path under a writable parent directory when the environment should live on a particular disk or inside a project-owned environment directory. For example:
-
-```bash
-bash scripts/setup_environment.sh \
-  -p /data/conda-envs/matchretro-training \
-  --rdkit-profile modified \
-  --install-mode conda \
-  --pyg-extensions always
-```
-
-Activate it later using the path you selected:
-
-```bash
-conda activate /data/conda-envs/matchretro-training
-```
-
-The long forms `--env-name` and `--env-prefix` are equivalent to `-n` and `-p`. If the selected environment already exists, the script reuses it and verifies its packages. Otherwise, it creates Python 3.10.16 first.
-
-Repository-local prefix environments such as `-p envs/matchretro-training` are supported. The repository ignores `envs/` so an environment is not accidentally committed.
-
-The compiled PyG operators are recommended for inference as well as training. Their speed benefit depends on graph size, batch size, and workload, but installing them avoids leaving available PyG acceleration paths unused.
-
-With `--install-mode conda`, the modified RDKit is installed into the selected Conda environment. After setup, normal use requires only `conda activate`; you do not need to export `RDBASE`, `PYTHONPATH`, or `LD_LIBRARY_PATH` each time.
-
-Run the following to see every option:
-
-```bash
-bash scripts/setup_environment.sh --help
-```
+If the selected environment already exists, the script reuses it and verifies its packages. Otherwise, it creates Python 3.10.16 first.
 
 ## Setup script option reference
 
-The environment setup script accepts the following options. Values such as names, paths, and job counts are user-selectable; the examples in this guide are not fixed requirements.
+Run `bash scripts/setup_environment.sh --help` for the command-line summary. The table below is the detailed reference. Environment names, paths, and job counts are user-selected values; those shown in this guide are examples rather than fixed requirements.
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `-n NAME`, `--env-name NAME` | `matchretro` when no prefix is given | Create or reuse a named Conda environment. This cannot be combined with `--env-prefix`. |
-| `-p PATH`, `--env-prefix PATH` | None | Create or reuse a Conda environment at an explicit path. This cannot be combined with `--env-name`. |
-| `--rdkit-profile official` or `modified` | `modified` | Use official conda-forge RDKit for checkpoint-only inference, or build the MatchRetro-modified RDKit for aligned-label construction and training. |
-| `--install-mode conda` or `intree` | `conda` | Choose where a modified RDKit source build is installed. `conda` installs into the selected environment and is recommended for normal use. `intree` installs compiled artifacts into the source tree for RDKit development; every later shell must reactivate the build environment and export `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH`. This option has no build effect with the `official` profile. |
-| `--work-dir PATH` | `REPO/.build` | Set the root for RDKit downloads, build files, and setup-owned Conda, Pip, and temporary caches. Existing contents are reused when possible. |
-| `--rdkit-source PATH` | Download `Release_2024_09` under the work directory | Reuse an existing RDKit source tree instead of downloading one. This is valid only with the `modified` profile; the setup script still verifies and applies the bundled MatchRetro overlay. |
-| `--pyg-extensions always` or `never` | `always` | Install or deliberately skip the five matching compiled PyG extension packages. `always` is recommended for both training and practical inference. |
-| `--jobs N` | `8` | Set the parallel worker count for both `cmake --build --parallel N` and `ctest --parallel N` when compiling the modified RDKit. It does not control Conda solving, downloads, or the official RDKit profile. |
-| `--allow-cpu` | Disabled | Skip the CUDA-device smoke-test gate. This does not replace the CUDA-enabled PyTorch packages with CPU-only builds. |
-| `-h`, `--help` | N/A | Print the command-line help and exit. |
+| Option | Accepted value | Default | Applies to | Behavior |
+| --- | --- | --- | --- | --- |
+| `-n NAME`, `--env-name NAME` | Any valid Conda environment name | `matchretro` when no prefix is given | Both profiles | Create or reuse a named environment. This cannot be combined with `--env-prefix`. |
+| `-p PATH`, `--env-prefix PATH` | Writable environment path | None | Both profiles | Create or reuse an environment at an explicit path. This cannot be combined with `--env-name`. |
+| `--rdkit-profile PROFILE` | `official` or `modified` | `modified` | Both profiles | Select official conda-forge RDKit for checkpoint-only inference, or compile MatchRetro-modified RDKit for aligned-label construction and training. |
+| `--install-mode MODE` | `conda` or `intree` | `conda` | Modified profile | Install modified RDKit into the selected Conda environment, or install development artifacts into its source tree. It has no build effect with the official profile. |
+| `--work-dir PATH` | Writable directory | `REPO/.build` | Both profiles | Store setup-owned Conda, Pip, and temporary caches. The modified profile also stores downloaded RDKit source and default build files here. Existing contents are reused when possible. |
+| `--rdkit-source PATH` | Existing RDKit source directory | Download `Release_2024_09` under the work directory | Modified profile | Reuse an already extracted RDKit tree instead of downloading one. The setup still verifies and applies the bundled MatchRetro overlay. Passing this option with the official profile is an error. |
+| `--pyg-extensions MODE` | `always` or `never` | `always` | Both profiles | Install the five matching compiled PyG extension packages, or deliberately skip them for minimal correctness testing and troubleshooting. |
+| `--jobs N` | Positive integer | `8` | Modified profile | Set parallel workers for both `cmake --build --parallel N` and `ctest --parallel N`. It does not control Conda solving, downloads, or the official profile. |
+| `--allow-cpu` | Flag; no value | Disabled | Both profiles | Skip the CUDA-device smoke-test gate. It does not replace the CUDA-enabled PyTorch packages with CPU-only builds. |
+| `-h`, `--help` | Flag; no value | N/A | Both profiles | Print the command-line summary and exit without creating or changing an environment. |
 
-Eight parallel workers provide a predictable default for both compilation and CTest. Reduce `--jobs` on a memory-constrained server; increase it only when the available CPU and memory can support more concurrent compiler or test processes.
+### Environment location
+
+Use exactly one environment selector. The short forms `-n` and `-p` are equivalent to `--env-name` and `--env-prefix`. If neither is passed, the script uses the named environment `matchretro`.
+
+Prefix mode is useful when the default Conda environment directory has limited space or a server requires project-owned storage. Repository-local prefixes such as `--env-prefix envs/matchretro-training` are supported; `envs/` is ignored so an environment is not accidentally committed.
+
+### RDKit profile and installation mode
+
+The profile controls which RDKit package the workflow provides. The official profile installs RDKit 2024.09.2 from conda-forge. The modified profile builds the official `Release_2024_09` source with the MatchRetro overlay.
+
+For the modified profile, `--install-mode conda` is recommended for normal training: the compiled package is installed into the environment and later shells need only `conda activate`. `--install-mode intree` is intended for RDKit development. Every later shell must reactivate the build environment and export `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` as described in the [modified RDKit build guide](modified_rdkit_build.md#build-and-install).
+
+### Working files and an existing RDKit source
+
+`--work-dir` controls setup-owned caches independently of the Conda environment location. This separation is useful when environments and package/build caches belong on different disks. For the modified profile, it also contains the downloaded source and default build directory.
+
+Use `--rdkit-source` when a complete RDKit source tree has already been downloaded or transferred to a restricted-network server. The path is not an installed RDKit package: the setup script verifies the source, applies the overlay, and compiles it normally.
+
+### PyG extensions, parallelism, and CUDA verification
+
+The compiled PyG operators are recommended for inference as well as training. Their speed benefit depends on graph size, batch size, and workload, but installing them avoids leaving available PyG acceleration paths unused.
+
+Eight parallel workers provide a predictable RDKit default for compilation and CTest. Reduce `--jobs` on a memory-constrained machine; increase it when the available CPU and memory support more concurrent compiler and test processes. This option is unrelated to Conda solver parallelism.
+
+The setup is GPU-oriented. `--allow-cpu` supports an intentional import-only or CPU smoke test by relaxing the CUDA-device check; the installed PyTorch stack remains the CUDA 12.1 build.
 
 ## What the setup script installs
 

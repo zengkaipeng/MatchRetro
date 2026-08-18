@@ -15,7 +15,7 @@ Options:
   --build-dir PATH              CMake build directory.
   --jobs N                     Parallel CMake build and CTest jobs (default: 8).
   --cmake-arg NAME=VALUE       Add a CMake cache setting. Repeat as needed.
-  --fresh                      Reconfigure with CMake's --fresh option.
+  --fresh                      Reset CMake configuration; reuse valid objects.
   --skip-ctest                 Skip the upstream CTest suite.
   -h, --help                   Show this help.
 EOF
