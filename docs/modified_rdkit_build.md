@@ -6,9 +6,11 @@ For a complete MatchRetro inference or training environment, use [MatchRetro env
 
 ## Scope
 
-`scripts/build_rdkit.sh` configures the Python wrappers against the active environment, compiles RDKit, installs it, runs the upstream CTest suite, and performs focused MatchRetro RDKit checks. It does not create a Conda environment or install Python, NumPy, PyTorch, PyG, Numba, or the C++ build dependencies.
+`scripts/build_rdkit.sh` configures the Python wrappers against the active environment, compiles RDKit, installs it, runs the upstream CTest suite, and performs focused MatchRetro RDKit checks. The supported build profile also enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol. It does not create a Conda environment or install Python, NumPy, PyTorch, PyG, Numba, or the C++ build dependencies.
 
 Numba, PyTorch, and PyG are not RDKit compilation dependencies. They may be selected independently for a downstream pipeline. Python and NumPy are different: the RDKit Python wrappers are compiled against the active environment's Python interpreter and NumPy headers, so rebuild RDKit after moving to an incompatible Python or NumPy ABI.
+
+Catch2 has a narrower role: it is required to compile and validate RDKit's C++ tests, including the focused `smilesGivenOrderTest`, but it is not loaded by the installed RDKit Python modules during training or inference. The verified builder keeps `RDK_BUILD_CPP_TESTS=ON`, so Catch2 remains a build-and-test prerequisite even though it is not a runtime dependency.
 
 ## Prerequisites
 
@@ -37,13 +39,29 @@ pkg-config=0.29.2
 pytest=8.3.4
 ```
 
-The script verifies that CMake and the C/C++ compilers come from the active Conda prefix. Ninja is optional and may be installed into that environment for faster builds:
+The script verifies that CMake, the C/C++ compilers, and Catch2 come from the active Conda prefix. Pinning Catch2 to the environment prevents an unrelated host or WSL-inherited Windows package from entering the Linux link command. Ninja is optional and may be installed into that environment for faster builds:
 
 ```bash
 conda install -c conda-forge ninja
 ```
 
-Git, Curl, and Unzip are not Conda environment dependencies for the compilation itself. Obtain and extract the source before invoking the standalone builder. The builder uses the active Python environment for its CoordGen download fallback, so host Curl is not required.
+Git, Curl, and Unzip are not Conda environment dependencies for the compilation itself. Obtain and extract the source before invoking the standalone builder. The builder uses the active Python environment for its external-source download fallback, so host Curl is not required.
+
+## Supported RDKit feature profile
+
+RDKit leaves several useful integrations disabled in its default source configuration. MatchRetro's builder enables the following supported set explicitly:
+
+| Feature | CMake option | Purpose |
+| --- | --- | --- |
+| Cairo drawing | `RDK_BUILD_CAIRO_SUPPORT=ON` | Provides `MolDraw2DCairo` and supports PNG/grid rendering used by RDKit utilities and tests. |
+| InChI | `RDK_BUILD_INCHI_SUPPORT=ON` | Adds InChI and InChIKey conversion for standardized structure identifiers. |
+| Avalon | `RDK_BUILD_AVALON_SUPPORT=ON` | Adds Avalon fingerprints and the Avalon structure-processing wrappers. |
+| FreeSASA | `RDK_BUILD_FREESASA_SUPPORT=ON` | Adds solvent-accessible surface-area calculations. |
+| XYZ2Mol | `RDK_BUILD_XYZ2MOL_SUPPORT=ON` | Adds RDKit's `DetermineBonds` implementation for constructing molecular connectivity and bond orders from XYZ coordinates. |
+
+These integrations are not required by `MolToSmilesGivenOrder` itself. They are included because the published package is intended to remain a generally useful RDKit build in addition to exposing the MatchRetro-specific API. Cairo is supplied by the active Conda environment. RDKit's CMake configuration obtains the InChI, Avalon, and FreeSASA sources and compiles their wrappers as part of the same build; XYZ2Mol is built from the `DetermineBonds` sources already present in the RDKit source tree, so it does not add another external archive.
+
+The builder does not accept a silent feature downgrade. It checks the configured options and, after installation, imports or exercises all four capabilities. A build that cannot provide one of them stops with an actionable error.
 
 ## Prepare the source tree
 
@@ -83,13 +101,16 @@ bash scripts/build_rdkit.sh \
   --install-mode intree
 ```
 
-An in-tree build is not installed into the Conda prefix. A later shell must expose the source tree and its libraries before importing RDKit:
+An in-tree build is not installed into the Conda prefix. The builder's install stage places the compiled Python extensions and libraries back into the RDKit source tree. Environment exports made inside the builder cannot modify its parent shell, so every later shell must reactivate the build environment and expose that installed source tree before importing RDKit:
 
 ```bash
+conda activate <your-environment>
 export RDBASE=/path/to/rdkit-Release_2024_09
 export PYTHONPATH="$RDBASE${PYTHONPATH:+:$PYTHONPATH}"
 export LD_LIBRARY_PATH="$RDBASE/lib:$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
+
+The builder prints these exports with the selected source path when an in-tree build finishes. Merely changing into the source directory is not activation: Python can see `rdkit/__init__.py` there before it can load the compiled `rdBase` extension, producing a misleading "partially initialized module" or "circular import" error. After a successful in-tree install, `$RDBASE/rdkit/rdBase.so` should exist.
 
 ## Build script option reference
 
@@ -101,6 +122,7 @@ Run `bash scripts/build_rdkit.sh --help` to view the current command-line interf
 | `--install-mode conda` or `intree` | `conda` | Install into the active Conda prefix, or retain a development-style in-tree installation. |
 | `--build-dir PATH` | `SOURCE/build-matchretro-MODE` | Select the CMake build directory. Existing configuration and build outputs are reused when possible. |
 | `--jobs N` | `8` | Set the parallel worker count used for both CMake compilation and CTest. |
+| `--cmake-arg NAME=VALUE` | None | Add a CMake cache setting for an additional RDKit component. Repeat the option to add more than one setting. The five supported-profile features remain required. |
 | `--fresh` | Disabled | Ask CMake to create a fresh configuration and reselect the available build generator. |
 | `--skip-ctest` | Disabled | Skip the upstream CTest suite. The focused MatchRetro RDKit smoke test still runs. |
 | `-h`, `--help` | N/A | Print the command-line help and exit. |
@@ -118,6 +140,38 @@ ctest --test-dir <build-dir> --parallel N
 
 With Ninja, CMake passes this limit to Ninja's own dependency-aware parallel scheduler, effectively using `ninja -j N`. With Unix Makefiles, CMake passes the corresponding parallel limit to Make. The default is eight workers for either generator and for CTest. Reduce `--jobs` on a memory-constrained machine; increase it only when the available CPU and memory support more concurrent compiler and test processes.
 
+## Customize other RDKit components
+
+The MatchRetro profile focuses on Python use and does not enable every optional RDKit component. The standalone builder accepts repeatable `--cmake-arg NAME=VALUE` settings so an experienced user can opt into another component without editing the script. For example:
+
+```bash
+bash scripts/build_rdkit.sh \
+  --source /path/to/rdkit-Release_2024_09 \
+  --install-mode conda \
+  --cmake-arg RDK_BUILD_COMPRESSED_SUPPLIERS=ON \
+  --cmake-arg RDK_BUILD_CONTRIB=ON
+```
+
+The following user-facing or development components are disabled by RDKit 2024.09 or by the MatchRetro build profile unless explicitly requested:
+
+| CMake option | Optional component or use case |
+| --- | --- |
+| `RDK_BUILD_COMPRESSED_SUPPLIERS=ON` | Compressed molecule suppliers. |
+| `RDK_BUILD_PGSQL=ON` | PostgreSQL cartridge; requires a suitable PostgreSQL development installation and has additional cartridge-specific switches. |
+| `RDK_BUILD_CONTRIB=ON` | Programs under RDKit's `Contrib` directory. |
+| `RDK_BUILD_QT_SUPPORT=ON` and `RDK_BUILD_QT_DEMO=ON` | Qt drawing support and demo application; requires Qt development packages. |
+| `RDK_BUILD_YAEHMOP_SUPPORT=ON` | YAeHMOP wrapper and its external source. |
+| `RDK_BUILD_STRUCTCHECKER_SUPPORT=ON` | Experimental StructChecker integration; upstream recommends the MolVS integration instead. |
+| `RDK_BUILD_SWIG_WRAPPERS=ON` | SWIG wrappers, with separate Java and C# wrapper switches and toolchains. |
+| `RDK_BUILD_MINIMAL_LIB=ON` | MinimalLib JavaScript/WebAssembly bindings; requires the corresponding Emscripten workflow. |
+| `RDK_BUILD_CFFI_LIB=ON` | CFFI wrapper for other programming languages. |
+| `RDK_BUILD_FUZZ_TARGETS=ON` | Fuzzing targets for RDKit development. |
+| `RDK_TEST_COVERAGE=ON` | Compiler coverage instrumentation for RDKit development. |
+| `RDK_USE_FLEXBISON=ON` | Regenerate parsers with Flex and Bison instead of using the shipped generated sources. |
+| `RDK_INSTALL_STATIC_LIBS=ON` | Install static RDKit libraries; the MatchRetro Python-oriented profile disables them. |
+
+Some options require extra compilers, system libraries, source archives, or mutually compatible subordinate settings. They are outside the tested MatchRetro environment contract. Review RDKit's CMake output and upstream build documentation before enabling them; `cmake -LAH -N <build-dir>` lists the cache options available in the configured 2024.09 source tree.
+
 ## Verification
 
 Unless `--skip-ctest` is supplied, the builder runs the upstream RDKit CTest suite after compilation and installation. It then always runs the repository's RDKit-only verifier. This verifier does not import PyTorch, PyG, or Numba.
@@ -132,6 +186,8 @@ The focused checks confirm:
 - tetrahedral and double-bond stereo preservation;
 - rejection of invalid traversal orders;
 - installation under the expected Conda prefix for `conda` mode.
+
+The builder additionally confirms that InChI conversion, Avalon fingerprints, FreeSASA imports, Cairo drawing support, and the XYZ2Mol `DetermineBonds` wrapper are available from the installed package.
 
 A correctly installed modified package reports:
 
@@ -148,11 +204,11 @@ assert hasattr(Chem, "MolToSmilesGivenOrder")
 
 If the build server cannot access GitHub, download and extract the official `Release_2024_09` source on another machine, apply the overlay, transfer the complete tree, and pass that directory through `--source`.
 
-RDKit's CMake configuration also obtains CoordGen sources. The builder follows three steps:
+RDKit's CMake configuration also obtains source archives for CoordGen and the enabled InChI, Avalon, and FreeSASA integrations. The builder follows three steps:
 
 1. try the normal upstream CMake download;
-2. if configuration fails, use the active Python environment to download and validate the CoordGen archives;
-3. if that also fails, stop and print the exact archive names, URLs, checksums, and destination paths under `External/CoordGen/` for manual transfer.
+2. if configuration fails or InChI is silently unavailable, use the active Python environment to download and validate the required archives;
+3. if that also fails, stop and print the exact archive names, URLs, and destination paths under the corresponding `External/` directories for manual transfer.
 
 An incomplete archive causes configuration to stop. Replace the partial file with the complete archive and rerun the same build command. The existing build directory is reused when possible, and no host Curl package is required.
 
@@ -166,6 +222,10 @@ Activate the intended environment before running the builder. The script require
 
 The builder deliberately requires CMake and the C/C++ compilers to resolve inside the active Conda environment. Install the missing build packages into that environment rather than mixing them with unrelated host compiler paths.
 
+### CMake selects a host or Windows Catch2 package
+
+Catch2 is a C++ build-and-test dependency, not an RDKit import dependency. The builder requires `Catch2Config.cmake` under the active Conda prefix and passes that directory to CMake explicitly. Install the tested package with `conda install --freeze-installed -c conda-forge catch2=3.4.0`, then use `--fresh` if an existing CMake cache records another package. This check is especially useful under WSL, where an inherited Windows `PATH` can otherwise expose an incompatible `.dll` or `.lib` package to Linux CMake.
+
 ### The overlay is missing
 
 Apply `rdkit_modified_code.zip` to the official source root. The builder checks for `MolToSmilesGivenOrder` before starting CMake.
@@ -174,6 +234,10 @@ Apply `rdkit_modified_code.zip` to the official source root. The builder checks 
 
 Install the generator recorded in the existing CMake cache, or rerun with `--fresh` so the script can select the currently available Ninja or Unix Makefiles backend.
 
+### A supported integration cannot download its source
+
+The supported build requires InChI, Avalon, and FreeSASA rather than silently disabling them. When the server cannot reach an upstream host, download the archives on another machine and place them at the exact paths printed by the builder, then rerun the same command. The Python fallback and manual staging paths are build conveniences; they do not add Curl or Unzip to the Conda environment requirements.
+
 ### Compilation or CTest runs out of memory
 
 Rerun with a lower worker count, for example `--jobs 2`. The same build directory is reused, so completed compilation work is retained where the backend supports it.
@@ -181,3 +245,7 @@ Rerun with a lower worker count, for example `--jobs 2`. The same build director
 ### Python or NumPy changed after installation
 
 Rebuild RDKit inside the final target environment. PyTorch, PyG, and Numba versions are independent of the RDKit build, but the generated Python wrappers must remain compatible with the active Python and NumPy ABI.
+
+### An in-tree import reports a partially initialized `rdkit` module
+
+Confirm that the build completed its install stage and that `$RDBASE/rdkit/rdBase.so` exists. Then reactivate the same Conda environment and export `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exactly as shown in the in-tree build section. Running Python from the source directory without those steps exposes the pure-Python package before its compiled extensions are usable.

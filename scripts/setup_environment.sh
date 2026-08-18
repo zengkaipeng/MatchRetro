@@ -366,6 +366,14 @@ PY
     --source "$RDKIT_SOURCE" \
     --install-mode "$INSTALL_MODE" \
     --jobs "$JOBS"
+
+  # build_rdkit.sh runs in a child process. Re-establish the development-style
+  # in-tree activation in this shell before the complete environment checks.
+  if [[ "$INSTALL_MODE" == "intree" ]]; then
+    export RDBASE="$RDKIT_SOURCE"
+    export PYTHONPATH="$RDBASE${PYTHONPATH:+:$PYTHONPATH}"
+    export LD_LIBRARY_PATH="$RDBASE/lib:$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
 fi
 
 run_full_test() {

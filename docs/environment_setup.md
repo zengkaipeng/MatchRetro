@@ -83,7 +83,7 @@ The environment setup script accepts the following options. Values such as names
 | `-n NAME`, `--env-name NAME` | `matchretro` when no prefix is given | Create or reuse a named Conda environment. This cannot be combined with `--env-prefix`. |
 | `-p PATH`, `--env-prefix PATH` | None | Create or reuse a Conda environment at an explicit path. This cannot be combined with `--env-name`. |
 | `--rdkit-profile official` or `modified` | `modified` | Use official conda-forge RDKit for checkpoint-only inference, or build the MatchRetro-modified RDKit for aligned-label construction and training. |
-| `--install-mode conda` or `intree` | `conda` | Choose where a modified RDKit source build is installed. `conda` installs into the selected environment and is recommended for normal use. `intree` is intended for RDKit development and requires temporary environment-variable exports. This option has no build effect with the `official` profile. |
+| `--install-mode conda` or `intree` | `conda` | Choose where a modified RDKit source build is installed. `conda` installs into the selected environment and is recommended for normal use. `intree` installs compiled artifacts into the source tree for RDKit development; every later shell must reactivate the build environment and export `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH`. This option has no build effect with the `official` profile. |
 | `--work-dir PATH` | `REPO/.build` | Set the root for RDKit downloads, build files, and setup-owned Conda, Pip, and temporary caches. Existing contents are reused when possible. |
 | `--rdkit-source PATH` | Download `Release_2024_09` under the work directory | Reuse an existing RDKit source tree instead of downloading one. This is valid only with the `modified` profile; the setup script still verifies and applies the bundled MatchRetro overlay. |
 | `--pyg-extensions always` or `never` | `always` | Install or deliberately skip the five matching compiled PyG extension packages. `always` is recommended for both training and practical inference. |
@@ -99,7 +99,7 @@ The installation is intentionally split into understandable stages:
 
 1. Create Python 3.10.16. Pip is included with the Python environment.
 2. For the official profile, establish the tested numerical stack and install official RDKit 2024.09.2.
-3. For the modified profile, install the C++ compiler and RDKit build requirements.
+3. For the modified profile, install the C++ compiler and RDKit build/test requirements, including Catch2 3.4.0. Catch2 validates C++ tests but is not loaded by RDKit during training or inference.
 4. Install PyTorch 2.3.0, torchvision 0.18.0, torchaudio 2.3.0, and the CUDA 12.1 runtime.
 5. Install PyG 2.6.1 and OGB.
 6. Install the remaining runtime packages and confirm `numpy=1.24.3` with the tested SciPy/MKL stack. Numba is allowed to resolve to a compatible version.
@@ -148,7 +148,7 @@ Use `--pyg-extensions never` only when you deliberately want a minimal correctne
 
 ## Modified RDKit within the full setup
 
-The `modified` profile downloads the official RDKit `Release_2024_09` source, verifies and applies the bundled MatchRetro overlay, invokes `scripts/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
+The `modified` profile downloads the official RDKit `Release_2024_09` source, verifies and applies the bundled MatchRetro overlay, invokes `scripts/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Its supported source-build profile enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol in addition to the normal RDKit Python wrappers and `MolToSmilesGivenOrder`. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
 
 If the target server cannot download the RDKit source, prepare it on another machine:
 
@@ -163,7 +163,7 @@ If the target server cannot download the RDKit source, prepare it on another mac
      --rdkit-source /data/src/rdkit-Release_2024_09
    ```
 
-The setup script still verifies and applies the MatchRetro overlay to this source tree. Source preparation, build dependencies, Ninja and Make behavior, parallel compilation, CTest, installation modes, and CoordGen fallbacks are documented in [Modified RDKit build](modified_rdkit_build.md).
+The setup script still verifies and applies the MatchRetro overlay to this source tree. Source preparation, build dependencies, enabled integrations, optional CMake components, Ninja and Make behavior, parallel compilation, CTest, installation modes, and external-source fallbacks are documented in [Modified RDKit build](modified_rdkit_build.md).
 
 ## Verification
 
