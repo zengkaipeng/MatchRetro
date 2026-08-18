@@ -2,11 +2,12 @@
 
 **Official implementation of _[paper title placeholder]_.**
 
-MatchRetro predicts reactant SMILES from a product molecular graph. MatchRetro is the primary model introduced by this project. The former internal name `ExpAlign` denotes this same model, not a separate model family. The public model class is `MatchRetro`, and the corresponding inference `--model_type` value is `matchretro`.
+MatchRetro predicts reactant SMILES from a product molecular graph. This repository provides:
 
-`UAlign` is included as a reproduced baseline, not as a second model proposed by this project. MatchRetro's aligned-label construction builds on the implicit-alignment algorithmic foundation used by UAlign, so the repository retains UAlign under the same training and inference pipeline for controlled comparison. This implementation follows the algorithm in [*UAlign: pushing the limit of template-free retrosynthesis prediction with unsupervised SMILES alignment*](https://link.springer.com/article/10.1186/s13321-024-00877-2) more closely than the accompanying [official UAlign repository](https://github.com/zengkaipeng/UAlign). The "official implementation" label above refers only to the MatchRetro paper.
+- `MatchRetro`, the model introduced by this project, which uses explicit atom-to-token alignment labels constructed from an implicit-alignment procedure;
+- `UAlign`, a reproduced baseline of [*UAlign: pushing the limit of template-free retrosynthesis prediction with unsupervised SMILES alignment*](https://link.springer.com/article/10.1186/s13321-024-00877-2). This implementation follows the algorithm described in the paper more closely than the accompanying [official UAlign repository](https://github.com/zengkaipeng/UAlign).
 
-Both MatchRetro and the UAlign baseline provide Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference. Historical filenames and internal helpers containing `expalign` are retained to avoid disruptive entry-point changes; they implement MatchRetro.
+Both implementations provide Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference.
 
 ## Published Data
 
@@ -21,7 +22,7 @@ As dataset, tokenizer, checkpoint, and additional configuration bundles are adde
 
 ## Environment Setup
 
-MatchRetro is tested with Linux, Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs dependencies in stages, and verifies the result. Training and practical inference are GPU workloads; use `--allow-cpu` only for an intentional CPU-only smoke test.
+MatchRetro was trained on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs this software stack in stages, and verifies the result. Training and practical inference are GPU workloads; use `--allow-cpu` only for an intentional CPU-only smoke test.
 
 ### Setup
 
