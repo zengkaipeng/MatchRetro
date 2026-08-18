@@ -65,7 +65,9 @@ Activate a prefix environment with `conda activate /data/conda-envs/matchretro-i
 
 The script is an executable description of the environment and can be adapted to local mirrors, storage layouts, or cluster policies. Keep the matched PyTorch/CUDA/PyG versions together, retain exactly `numpy=1.24.3`, and build the modified RDKit after the other Conda transactions.
 
-See [ENVIRONMENT.md](ENVIRONMENT.md) for the manual installation outline, package order, source-build procedure, offline-server workflow, PyG extensions, and troubleshooting.
+See [Environment setup](docs/environment_setup.md) for the complete MatchRetro environment, package order, PyG extensions, verification, and troubleshooting.
+
+To compile only the modified RDKit inside an existing Conda environment or another pipeline, see [Modified RDKit build](docs/modified_rdkit_build.md). That standalone path does not install PyTorch, PyG, or Numba.
 
 ### Environment verification
 

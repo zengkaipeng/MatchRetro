@@ -1,4 +1,4 @@
-# Environment setup
+# MatchRetro environment setup
 
 MatchRetro runs on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The repository provides one setup script for both inference and training:
 
@@ -6,7 +6,7 @@ MatchRetro runs on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6
 bash scripts/setup_environment.sh [options]
 ```
 
-The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. You can use it as-is or follow the installation outline below when adapting the environment to your own server.
+The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. You can use it as-is or follow the installation outline below when adapting the environment to your own server. To compile only the MatchRetro-modified RDKit inside an existing environment, use the separate [modified RDKit build guide](modified_rdkit_build.md).
 
 ## 1. Choose checkpoint-only inference or training
 
@@ -107,6 +107,8 @@ The installation is intentionally split into understandable stages:
 8. Run RDKit, CUDA, ExpAlign/UAlign import, and model-layer tests.
 9. Install the recommended compiled PyG operators and run the tests again.
 
+Numba belongs to the complete MatchRetro Python environment; it is not required to compile RDKit. The full setup resolves Numba together with the pinned numerical stack so Conda can choose a compatible version efficiently. A standalone modified-RDKit build does not require Numba, PyTorch, or PyG unless another downstream pipeline needs them.
+
 This layout is also a guide for custom installations. For example, you can change the environment location, provide an existing RDKit source tree, or run the package stages manually. Preserve the matched PyTorch/CUDA/PyG versions and keep the modified RDKit build last so a later Conda transaction does not replace it.
 
 The key package commands used by the script are:
@@ -144,47 +146,11 @@ from the matching PyG wheel index and verifies that every module imports. This i
 
 Use `--pyg-extensions never` only when you deliberately want a minimal correctness environment or are troubleshooting a wheel-installation problem. The model can run without these packages, but it may miss workload-dependent acceleration.
 
-## Building the modified RDKit
+## Modified RDKit within the full setup
 
-The training profile starts from the official RDKit `Release_2024_09` source and applies the bundled `rdkit_modified_code.zip` overlay. The setup script checks the overlay automatically before using it; users do not need to calculate or compare file hashes manually.
+The `modified` profile downloads the official RDKit `Release_2024_09` source, verifies and applies the bundled MatchRetro overlay, invokes `scripts/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
 
-The default installation mode is:
-
-```bash
---install-mode conda
-```
-
-This installs RDKit into the active environment. `--install-mode intree` is available for RDKit development, but it requires temporary RDKit environment variables and is not recommended for ordinary MatchRetro use.
-
-### Build tools
-
-CMake and the C++ compiler are installed in the Conda environment. The build uses Ninja when Ninja is already available; otherwise it uses GNU Make. Ninja is optional and affects build speed, not correctness.
-
-For a new build, you can install Ninja before setup if desired:
-
-```bash
-conda install -c conda-forge ninja
-```
-
-### Rebuild an existing source tree
-
-If you already have an overlaid RDKit source tree:
-
-```bash
-conda activate matchretro-training
-
-bash scripts/build_rdkit.sh \
-  --source /path/to/rdkit-Release_2024_09 \
-  --install-mode conda
-```
-
-The build script runs RDKit's tests and then checks the installed package.
-
-If `--jobs` is omitted here, the standalone build also defaults to eight workers. The same value is used for CMake compilation and CTest; pass a smaller value when the machine cannot support eight concurrent jobs.
-
-## Servers without GitHub access
-
-If the target server cannot download the RDKit source:
+If the target server cannot download the RDKit source, prepare it on another machine:
 
 1. Download and extract `Release_2024_09` on another machine.
 2. Transfer the complete source directory to the server.
@@ -197,9 +163,7 @@ If the target server cannot download the RDKit source:
      --rdkit-source /data/src/rdkit-Release_2024_09
    ```
 
-RDKit's CMake configuration also downloads CoordGen sources. The build first tries the normal CMake download and then retries with the active Python environment. If neither works, the script stops and tells you which files to download and where to place them under `External/CoordGen/`.
-
-You do not need to diagnose a partial archive manually: an incomplete or invalid file causes configuration to stop. Replace the partial file with a complete download and rerun the same command. The existing build directory is reused when possible.
+The setup script still verifies and applies the MatchRetro overlay to this source tree. Source preparation, build dependencies, Ninja and Make behavior, parallel compilation, CTest, installation modes, and CoordGen fallbacks are documented in [Modified RDKit build](modified_rdkit_build.md).
 
 ## Verification
 
@@ -227,13 +191,9 @@ For an intentional CPU-only import test, pass `--allow-cpu` during setup or set 
 
 Use `-p /absolute/path/to/environment` instead of a name. This is useful on servers where the default Conda environment directory is small.
 
-### GitHub downloads fail
+### Modified RDKit download or build fails
 
-Prepare the RDKit source on another machine and use `--rdkit-source`. If only CoordGen fails, follow the paths printed by `build_rdkit.sh` and rerun it after placing complete archives there.
-
-### CMake stops during configuration
-
-Read the final error first. Missing or incomplete downloaded files stop configuration automatically. Replace the indicated file and rerun the same command; do not delete a working source tree unless the error specifically requires a fresh configuration.
+Prepare the RDKit source on another machine and use `--rdkit-source`. For compiler, CMake, generator, CoordGen, and test failures, follow the [standalone build troubleshooting](modified_rdkit_build.md#troubleshooting) instructions; the same builder is used by the complete setup.
 
 ### CUDA is unavailable during setup
 
