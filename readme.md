@@ -1,9 +1,13 @@
 # MatchRetro
 
-MatchRetro is a molecular retrosynthesis project that predicts reactant SMILES from a product molecular graph. The codebase contains two model families:
+**Official implementation of _[paper title placeholder]_.**
 
-- `ExpAlign`, which uses explicit atom-to-token alignment;
-- `UAlign`, which uses implicit alignment.
+MatchRetro predicts reactant SMILES from a product molecular graph. The codebase contains two model families:
+
+- `ExpAlign`, the explicit atom-to-token alignment model introduced in the MatchRetro paper;
+- `UAlign`, a reimplementation of [*UAlign: pushing the limit of template-free retrosynthesis prediction with unsupervised SMILES alignment*](https://link.springer.com/article/10.1186/s13321-024-00877-2).
+
+The UAlign implementation in this repository follows the algorithm described in the paper more closely than the accompanying [official UAlign repository](https://github.com/zengkaipeng/UAlign). It is included as a reimplementation of that separate work; the "official implementation" label above refers to the MatchRetro paper, not to UAlign.
 
 Both families provide Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference.
 
