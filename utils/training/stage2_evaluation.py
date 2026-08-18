@@ -68,6 +68,27 @@ def create_stage2_evaluation_policy(
     )
 
 
+def create_model_stage2_evaluation_policy(
+    model_type, use_greedy, *, distributed
+):
+    if model_type == "matchretro":
+        return create_stage2_evaluation_policy(
+            use_greedy=use_greedy,
+            fast_primary_metric="overall_acc",
+            fast_metric_names=(
+                "token_acc", "cls_acc", "match_acc", "overall_acc"
+            ),
+        )
+    if model_type == "ualign":
+        primary_metric = "trans_acc" if distributed else "seq_acc"
+        return create_stage2_evaluation_policy(
+            use_greedy=use_greedy,
+            fast_primary_metric=primary_metric,
+            fast_metric_names=(primary_metric, "token_acc"),
+        )
+    raise ValueError(f"Unsupported Stage-II model: {model_type}")
+
+
 def unwrap_model(model):
     return model.module if hasattr(model, "module") else model
 

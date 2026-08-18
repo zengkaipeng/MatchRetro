@@ -1,8 +1,6 @@
 import argparse
 import json
-import os
 import pickle
-import time
 
 import torch
 from torch.optim.lr_scheduler import ExponentialLR
@@ -13,136 +11,43 @@ from utils.Dataset import (
     SimpleSeqEvalDataset, TransDataset, col_fn_pretrain_expalign
 )
 from utils.data_utils import (
-    ensure_tokenizer_special_tokens,
-    fix_seed,
-    get_rxn_special_tokens,
     load_moles,
-    load_tokenizer_from_json,
     should_early_stop_by_best_epoch,
 )
-from utils.tokenlizer import DEFAULT_SP
-from utils.training import eval_expalign_ae, train_expalign_ae
-
-
-def create_log_model(args, model_type=None):
-    ts_x = args.log_name if args.log_name != "" else str(time.time())
-    if model_type is not None:
-        detail_log_folder = os.path.join(args.base_log, model_type, ts_x)
-    else:
-        detail_log_folder = os.path.join(args.base_log, ts_x)
-    os.makedirs(detail_log_folder, exist_ok=True)
-
-    detail_log_dir = os.path.join(detail_log_folder, "log.json")
-    detail_model_dir = os.path.join(detail_log_folder, "mod.pth")
-    token_path = os.path.join(detail_log_folder, "token.pkl")
-    return detail_log_dir, detail_model_dir, token_path
+from utils.training import (
+    add_stage1_arguments,
+    create_training_artifact_paths,
+    eval_expalign_ae,
+    load_initial_training_checkpoint,
+    prepare_stage1_runtime,
+    resolve_training_device,
+    set_training_seed,
+    train_expalign_ae,
+)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("MatchRetro Stage-I Training")
-    parser.add_argument(
-        "--train_data_path", required=True, type=str,
-        help="single csv file path containing training reactions"
-    )
-    parser.add_argument(
-        "--valid_data_path", required=True, type=str,
-        help="json path containing validation smiles"
-    )
-    parser.add_argument(
-        "--model_arch_path", required=True, type=str,
-        help="json path containing MatchRetro architecture config"
-    )
-    parser.add_argument("--seed", type=int, default=2023, help="random seed")
-    parser.add_argument("--bs", type=int, default=512, help="batch size")
-    parser.add_argument("--epoch", type=int, default=200, help="max epoch")
-    parser.add_argument(
-        "--early_stop", default=10, type=int,
-        help="early stop window size (effective when >=5)"
-    )
-    parser.add_argument("--device", default=-1, type=int, help="cuda device id")
-    parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
-    parser.add_argument(
-        "--weight_match", type=float, default=1.0,
-        help="weight for match loss in stage-I (AE) training"
-    )
-    parser.add_argument(
-        "--base_log", default="log_expaling_ae", type=str,
-        help="base directory for logs/checkpoints"
-    )
-    parser.add_argument(
-        "--token_path", type=str, default="",
-        help="json token file path (used when not loading tokenizer checkpoint)"
-    )
-    parser.add_argument(
-        "--checkpoint", type=str, default="",
-        help="model checkpoint path to resume from"
-    )
-    parser.add_argument(
-        "--token_ckpt", type=str, default="",
-        help="tokenizer checkpoint path (required with --checkpoint)"
-    )
-    parser.add_argument(
-        "--num_class", type=int, default=-1,
-        help=(
-            "if > 0, append <RXN>_{0} ... <RXN>_{num_class-1} into the "
-            "Stage-I tokenizer for Stage-II compatibility"
-        )
-    )
-    parser.add_argument(
-        "--lrgamma", type=float, default=1,
-        help="gamma for ExponentialLR scheduler"
-    )
-    parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
-    parser.add_argument(
-        "--grad_accum_steps",
-        type=int,
-        default=1,
-        help="gradient accumulation steps (disabled during warmup epochs)",
-    )
-    parser.add_argument(
-        "--kill_protect",
-        type=int,
-        default=0,
-        help="minimum epoch index to enable early-stop checking",
-    )
-    parser.add_argument("--num_worker", type=int, default=0, help="dataloader workers")
-    parser.add_argument(
-        "--log_name", type=str, default="",
-        help="custom log folder name (defaults to timestamp)"
+    add_stage1_arguments(
+        parser,
+        model_name="MatchRetro",
+        base_log="log_expaling_ae",
+        distributed=False,
+        matchretro=True,
     )
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
     print(args)
 
-    with open(args.model_arch_path) as fin:
-        model_arch = json.load(fin)
-    sp_token = DEFAULT_SP | get_rxn_special_tokens(args.num_class)
-
-    if args.checkpoint != "":
-        assert args.token_ckpt != "", "require token_ckpt when checkpoint is given"
-        with open(args.token_ckpt, "rb") as fin:
-            tokenizer = pickle.load(fin)
-        tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
-    else:
-        assert args.token_path != "", "file containing all tokens are required"
-        tokenizer = load_tokenizer_from_json(
-            args.token_path, sp_token=sp_token, require_token_to_atom=True
-        )
-
-    model_arch = dict(model_arch)
-    model_arch["n_words"] = tokenizer.get_token_size()
-    model_arch["n_class"] = None
-
-    log_dir, model_dir, token_dir = create_log_model(
-        args, model_arch.get("model", None)
+    tokenizer, model_arch = prepare_stage1_runtime(
+        args, require_token_to_atom=True
     )
+    log_dir, model_dir, token_dir = create_training_artifact_paths(
+        args, model_arch.get("model", None), model_filename="mod.pth"
+    )
+    device = resolve_training_device(args.device)
 
-    if not torch.cuda.is_available() or args.device < 0:
-        device = torch.device("cpu")
-    else:
-        device = torch.device(f"cuda:{args.device}")
-
-    fix_seed(args.seed)
+    set_training_seed(args.seed)
     train_moles, train_reacts = load_moles(
         args.train_data_path, part=None, verbose=True
     )
@@ -169,9 +74,7 @@ if __name__ == "__main__":
     model = MatchRetro(**model_arch).to(device)
     model.cls_layer.requires_grad_(False)
     model.lg_rep.requires_grad_(False)
-    if args.checkpoint != "":
-        weight = torch.load(args.checkpoint, map_location=device)
-        model.load_state_dict(weight)
+    load_initial_training_checkpoint(model, args, device)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)

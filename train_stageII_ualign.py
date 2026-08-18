@@ -1,11 +1,8 @@
 import argparse
 import json
-import os
 import pickle
-import time
 from contextlib import nullcontext
 
-import pandas
 import torch
 from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
@@ -14,153 +11,45 @@ from model.ualign import UAlign
 from utils.ema import create_ema_wrapper
 from utils.Dataset import RetroDataset2D, col_fn_retro
 from utils.data_utils import (
-    ensure_tokenizer_special_tokens,
-    fix_seed,
-    get_rxn_special_tokens,
     load_rxn_class_labels,
-    load_tokenizer_from_json,
 )
-from utils.tokenlizer import DEFAULT_SP
 from utils.training import (
-    add_greedy_eval_arguments,
-    create_stage2_evaluation_policy,
+    add_stage2_arguments,
+    create_training_artifact_paths,
+    create_model_stage2_evaluation_policy,
     eval_g2s,
     eval_greedy_canonical,
+    load_ema_configuration,
+    load_initial_training_checkpoint,
     load_model_weights,
-    resolve_greedy_eval_arguments,
+    prepare_stage2_runtime,
+    read_reaction_split,
+    resolve_training_device,
     save_model_weights,
+    set_training_seed,
     train_g2s,
 )
 
-
-def create_log_model(args, model_type=None):
-    ts_x = args.log_name if args.log_name != "" else str(time.time())
-    if model_type is not None:
-        detail_log_folder = os.path.join(args.base_log, model_type, ts_x)
-    else:
-        detail_log_folder = os.path.join(args.base_log, ts_x)
-    os.makedirs(detail_log_folder, exist_ok=True)
-    detail_log_dir = os.path.join(detail_log_folder, "log.json")
-    detail_model_dir = os.path.join(detail_log_folder, "model.pth")
-    token_path = os.path.join(detail_log_folder, "token.pkl")
-    return detail_log_dir, detail_model_dir, token_path
-
-
-def _read_split(data_path, split):
-    split_path = os.path.join(data_path, f"canonicalized_raw_{split}.csv")
-    return pandas.read_csv(split_path)
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("UAlign Stage-II Training")
-    parser.add_argument(
-        "--data_path",
-        required=True,
-        type=str,
-        help="directory containing canonicalized_raw_{train,val,test}.csv",
+    add_stage2_arguments(
+        parser,
+        model_name="UAlign",
+        base_log="log_ualign",
+        distributed=False,
+        matchretro=False,
     )
-    parser.add_argument(
-        "--model_arch_path",
-        required=True,
-        type=str,
-        help="json path containing UAlign architecture config",
-    )
-    parser.add_argument("--seed", type=int, default=2025, help="random seed")
-    parser.add_argument("--bs", type=int, default=512, help="batch size")
-    parser.add_argument("--epoch", type=int, default=200, help="max epoch")
-    parser.add_argument(
-        "--early_stop",
-        default=10,
-        type=int,
-        help="early-stop window (effective when >=5)",
-    )
-    parser.add_argument("--device", default=-1, type=int, help="cuda device id")
-    parser.add_argument("--lr", default=1e-3, type=float, help="learning rate")
-    parser.add_argument(
-        "--smiles_aug_prob",
-        type=float,
-        default=1.0,
-        help="smiles randomization probability for train split",
-    )
-    parser.add_argument(
-        "--base_log", default="log_ualign", type=str,
-        help="base directory for logs/checkpoints"
-    )
-    parser.add_argument(
-        "--token_path", type=str, default="",
-        help="json token file path (used when not loading tokenizer checkpoint)"
-    )
-    parser.add_argument(
-        "--checkpoint", type=str, default="",
-        help="model checkpoint path to resume from"
-    )
-    parser.add_argument(
-        "--strict_load",
-        action="store_true",
-        help="load checkpoint with strict=True (default: strict=False)",
-    )
-    parser.add_argument(
-        "--token_ckpt", type=str, default="",
-        help="tokenizer checkpoint path (required with --checkpoint)"
-    )
-    parser.add_argument(
-        "--lrgamma", type=float, default=1,
-        help="gamma for ExponentialLR scheduler"
-    )
-    parser.add_argument("--warmup", type=int, default=4, help="warmup epochs")
-    parser.add_argument(
-        "--grad_accum_steps",
-        type=int,
-        default=1,
-        help="gradient accumulation steps (disabled during warmup epochs)",
-    )
-    parser.add_argument(
-        "--kill_protect",
-        type=int,
-        default=0,
-        help="minimum epoch index to enable early-stop checking",
-    )
-    parser.add_argument("--num_worker", type=int, default=0, help="dataloader workers")
-    parser.add_argument(
-        "--log_name", type=str, default="",
-        help="custom log folder name (defaults to timestamp)"
-    )
-    parser.add_argument(
-        "--use_ema",
-        action="store_true",
-        help="evaluate/save with EMA weights during Stage-II training",
-    )
-    parser.add_argument(
-        "--ema_config",
-        type=str,
-        default="",
-        help="json file containing EMA config",
-    )
-    add_greedy_eval_arguments(parser)
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
 
-    with open(args.model_arch_path) as fin:
-        model_arch = json.load(fin)
-    resolve_greedy_eval_arguments(parser, args, model_arch)
+    tokenizer, model_arch = prepare_stage2_runtime(
+        args, parser, require_token_to_atom=False
+    )
     print(args)
     use_rxn_class = model_arch.get("n_class", None) is not None
-    sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
-
-    if args.checkpoint != "":
-        assert args.token_ckpt != "", "require token_ckpt when checkpoint is given"
-        with open(args.token_ckpt, "rb") as fin:
-            tokenizer = pickle.load(fin)
-        tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
-    else:
-        assert args.token_path != "", "file containing all tokens are required"
-        tokenizer = load_tokenizer_from_json(args.token_path, sp_token)
-
-    model_arch = dict(model_arch)
-    model_arch["n_words"] = tokenizer.get_token_size()
-
-    train_df = _read_split(args.data_path, "train")
-    val_df = _read_split(args.data_path, "val")
-    test_df = _read_split(args.data_path, "test")
+    train_df = read_reaction_split(args.data_path, "train")
+    val_df = read_reaction_split(args.data_path, "val")
+    test_df = read_reaction_split(args.data_path, "test")
     num_class = model_arch.get("n_class", None)
 
     train_set = RetroDataset2D(
@@ -207,41 +96,30 @@ if __name__ == "__main__":
         num_workers=args.num_worker,
     )
 
-    if not torch.cuda.is_available() or args.device < 0:
-        device = torch.device("cpu")
-    else:
-        device = torch.device(f"cuda:{args.device}")
-
-    fix_seed(args.seed)
+    device = resolve_training_device(args.device)
+    set_training_seed(args.seed)
 
     model = UAlign(**model_arch).to(device)
-    if args.checkpoint != "":
-        weight = torch.load(args.checkpoint, map_location=device)
-        model.load_state_dict(weight, strict=args.strict_load)
+    load_initial_training_checkpoint(model, args, device)
 
-    if args.use_ema:
-        if args.ema_config == "":
-            raise ValueError("--use_ema requires --ema_config")
-        with open(args.ema_config) as fin:
-            ema_config = json.load(fin)
-        ema_wrapper = create_ema_wrapper(model, ema_config)
-    else:
-        ema_config = None
-        ema_wrapper = None
+    ema_config = load_ema_configuration(args)
+    ema_wrapper = (
+        create_ema_wrapper(model, ema_config) if ema_config is not None else None
+    )
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
-    evaluation_policy = create_stage2_evaluation_policy(
+    evaluation_policy = create_model_stage2_evaluation_policy(
+        "ualign",
         use_greedy=args.use_greedy_eval,
-        fast_primary_metric="seq_acc",
-        fast_metric_names=("seq_acc", "token_acc"),
+        distributed=False,
     )
     metric_best_val, metric_best_ep = (
         evaluation_policy.new_metric_tracking()
     )
     best_selection, best_ep = None, None
 
-    log_dir, model_dir, token_dir = create_log_model(
+    log_dir, model_dir, token_dir = create_training_artifact_paths(
         args, model_arch.get("model", None)
     )
     log_info = {
