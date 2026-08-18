@@ -15,4 +15,4 @@ tests/
 .build/
 envs/
 README_working_log.md
-docs/environment_setup_agent.md
+ENVIRONMENT_agent.md

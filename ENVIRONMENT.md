@@ -17,7 +17,7 @@ The difference is the RDKit package:
 | Inference and ordinary evaluation | `--rdkit-profile official` | Official RDKit 2024.09.2 from conda-forge |
 | Training and aligned-label construction | `--rdkit-profile modified` | MatchRetro-modified RDKit built from source |
 
-Inference uses only standard RDKit APIs. Training-label construction additionally calls `Chem.MolToSmilesGivenOrder`, so it needs the modified build.
+`Chem.MolToSmilesGivenOrder` is used only when constructing aligned training labels. Inference does not call this API and can therefore use the official RDKit package installed directly from conda-forge.
 
 Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended for training and practical inference. The setup checks for a working CUDA device by default.
 

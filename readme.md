@@ -7,17 +7,6 @@ MatchRetro is a molecular retrosynthesis project that predicts reactant SMILES f
 
 Both families include Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference.
 
-## Release status
-
-The current public model configuration is `uspto_50k_wocls`, the USPTO-50K variant without reaction-class embeddings:
-
-```text
-configs/model_arch/uspto_50k_wocls.json
-configs/ema/uspto_50k_wocls.json
-```
-
-USPTO-Full and USPTO-MIT model architectures, public datasets, checkpoints, tokenizers, and their final pairings are still being prepared. They are intentionally marked as TODOs instead of being reconstructed from uncertain private artifacts.
-
 ## Getting started
 
 MatchRetro supports Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs dependencies in understandable stages, and verifies the result. Because training and practical inference are GPU workloads, setup requires a working CUDA device during its final smoke tests by default; use `--allow-cpu` only for a deliberately CPU-only smoke test.
@@ -75,7 +64,7 @@ The setup script is also an executable description of the environment rather tha
 
 Users can adapt these stages to local package mirrors, storage layouts, or cluster policies. Keep the matched PyTorch/CUDA/PyG versions together, retain exactly `numpy=1.24.3`, and keep a modified-RDKit build after the other Conda package transactions so it is not replaced later.
 
-See [the environment setup guide](docs/environment_setup.md) for named and prefix examples, the manual installation outline, source-build procedure, offline-server workflow, verification, and troubleshooting.
+See [the environment setup guide](ENVIRONMENT.md) for named and prefix examples, the manual installation outline, source-build procedure, offline-server workflow, verification, and troubleshooting.
 
 ## Main entry points
 
@@ -124,23 +113,9 @@ train_stageII_ualign_ddp.py
 
 Stage-I checkpoint, Stage-II checkpoint, data, tokenizer, and EMA pairings will be documented together when the public assets are finalized. Until then, use `python <entrypoint> --help` for the code-level interface and do not infer a production command from an unrelated experiment log.
 
-## Repository layout
-
-```text
-configs/                 Model architecture and EMA configurations
-data_processing/         Dataset preparation utilities
-model/                   ExpAlign, UAlign, encoders, and decoders
-rdkit_modified/          Minimal modified-RDKit source overlay
-scripts/                 Environment, RDKit build, and verification scripts
-smiles_tokens/           Available tokenizer assets
-utils/                   Datasets, chemistry, inference, and training helpers
-```
-
-Evaluation utilities include `evaluate_dir.py`, `calc_round_trip.py`, and the data preparation program `data_processing/prepare_round_input.py`.
-
 ## Modified RDKit in one minute
 
-Only training and aligned-label construction require the modified package. Ordinary inference should use:
+`Chem.MolToSmilesGivenOrder` is used only when constructing aligned training labels. Inference does not call this API and can therefore use the official RDKit package installed directly from conda-forge:
 
 ```bash
 conda install conda-forge::rdkit=2024.09.2
@@ -174,16 +149,3 @@ MATCHRETRO_RDKIT_PROFILE=modified bash scripts/test_environment.sh
 ```
 
 The verifier checks the selected RDKit profile, dependency versions, CUDA availability, ExpAlign/UAlign imports, and a model-layer forward pass. Set `MATCHRETRO_ALLOW_CPU=1` only for an intentional CPU-only smoke test. The modified source build additionally runs the complete RDKit CTest suite and focused traversal/chemical-equivalence tests for `MolToSmilesGivenOrder`.
-
-## Pending public assets
-
-- USPTO-Full model architecture;
-- USPTO-MIT model architecture;
-- dataset sources, layouts, preprocessing commands, and integrity checks;
-- Stage-I and Stage-II checkpoints;
-- tokenizer, model, dataset, checkpoint, and EMA pairings;
-- download locations and checksums;
-- end-to-end public training and inference examples;
-- cloud storage layout, if the final release uses one.
-
-These gaps do not change the released code paths; they are documentation and asset-publication tasks still in progress.
