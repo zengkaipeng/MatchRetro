@@ -1,19 +1,30 @@
 # MatchRetro
 
-MatchRetro is a molecular retrosynthesis project that predicts reactant SMILES from a product molecular graph. This release retains two model families:
+MatchRetro is a molecular retrosynthesis project that predicts reactant SMILES from a product molecular graph. The codebase contains two model families:
 
 - `ExpAlign`, which uses explicit atom-to-token alignment;
-- `UAlign`, the retained implicit-alignment model.
+- `UAlign`, which uses implicit alignment.
 
-Both families include Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference.
+Both families provide Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference.
 
-## Getting started
+## Published Data
 
-MatchRetro supports Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs dependencies in understandable stages, and verifies the result. Because training and practical inference are GPU workloads, setup requires a working CUDA device during its final smoke tests by default; use `--allow-cpu` only for a deliberately CPU-only smoke test.
+Datasets and model assets are identified by a shared variant name so that the dataset, tokenizer, model configuration, EMA configuration, and checkpoint can be matched unambiguously. The first public configuration identifier is `uspto_50k_wocls`, the USPTO-50K variant without reaction-class embeddings:
 
-### Inference environment
+```text
+configs/model_arch/uspto_50k_wocls.json
+configs/ema/uspto_50k_wocls.json
+```
 
-Inference uses the official RDKit 2024.09.2 package from conda-forge:
+As dataset, tokenizer, checkpoint, and additional configuration bundles are added, this section will link each matched bundle and its usage command. Do not combine files from different variant names unless the corresponding manifest says that they are compatible.
+
+## Environment Setup
+
+MatchRetro is tested with Linux, Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs dependencies in stages, and verifies the result. Training and practical inference are GPU workloads; use `--allow-cpu` only for an intentional CPU-only smoke test.
+
+### Quick setup
+
+Ordinary inference does not call `Chem.MolToSmilesGivenOrder`, so it can use the official RDKit package:
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -22,13 +33,7 @@ bash scripts/setup_environment.sh \
   --pyg-extensions always
 ```
 
-Setup installs the five compatible PyG compiled operators by default. They are recommended for inference as well as training because their benefit depends on graph size, batch size, and the complete workload. Pass `--pyg-extensions never` only for minimal correctness testing or troubleshooting.
-
-The official profile installs the validated NumPy/SciPy/MKL stack, including exactly `numpy=1.24.3`, with a solver-compatible Numba first and then lets Conda resolve the remaining RDKit runtime dependencies automatically. The modified profile enforces the same NumPy pin. The compiler, CMake, Catch2, Pytest, and other source-build prerequisites are installed only for the modified training profile.
-
-### Training environment
-
-Training-label construction requires the MatchRetro-modified RDKit because it calls the added `Chem.MolToSmilesGivenOrder` API:
+Training-label construction calls `Chem.MolToSmilesGivenOrder` and therefore uses the MatchRetro-modified RDKit:
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -39,11 +44,13 @@ bash scripts/setup_environment.sh \
   --jobs 8
 ```
 
-The modified RDKit is installed into the Conda prefix by default, so later commands need only `conda activate`; they do not require repeated RDKit environment-variable exports.
+The training build starts from the official RDKit `Release_2024_09` source and applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip). It is installed into the Conda prefix, so normal downstream commands need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. For a manual inference-only environment, the corresponding official package can be installed directly with `conda install conda-forge::rdkit=2024.09.2`.
+
+The compiled PyG operators are recommended for both inference and training. Their speed benefit depends on graph size, batch size, and workload; pass `--pyg-extensions never` only for minimal correctness testing or troubleshooting.
 
 ### Environment location and customization
 
-Use `-n/--env-name` for a normal named environment. Use `-p/--env-prefix` when the environment should live on a particular disk:
+Use `-n/--env-name` for a normal named environment, or `-p/--env-prefix` when the environment should live on a particular disk. The selectors are mutually exclusive:
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -51,77 +58,31 @@ bash scripts/setup_environment.sh \
   --rdkit-profile official
 ```
 
-The two selectors are mutually exclusive. Prefix environments are activated by path, for example `conda activate /data/conda-envs/matchretro-inference`.
+Activate a prefix environment with `conda activate /data/conda-envs/matchretro-inference`. Repository-local prefixes such as `-p envs/matchretro-training` are also supported; `envs/` is ignored so the environment is not accidentally committed.
 
-The setup script is also an executable description of the environment rather than a black box. It performs these main stages:
+The script is an executable description of the environment and can be adapted to local mirrors, storage layouts, or cluster policies. Keep the matched PyTorch/CUDA/PyG versions together, retain exactly `numpy=1.24.3`, and build the modified RDKit after the other Conda transactions.
 
-1. create Python 3.10.16;
-2. install the tested numerical stack and the selected RDKit profile;
-3. install PyTorch 2.3.0 with CUDA 12.1, followed by PyG 2.6.1 and OGB;
-4. install the remaining runtime or source-build dependencies;
-5. compile the modified RDKit last when training support is requested;
-6. run the core tests, install the recommended PyG acceleration modules, and test again.
+See [ENVIRONMENT.md](ENVIRONMENT.md) for the manual installation outline, package order, source-build procedure, offline-server workflow, PyG extensions, and troubleshooting.
 
-Users can adapt these stages to local package mirrors, storage layouts, or cluster policies. Keep the matched PyTorch/CUDA/PyG versions together, retain exactly `numpy=1.24.3`, and keep a modified-RDKit build after the other Conda package transactions so it is not replaced later.
+### Environment verification
 
-See [the environment setup guide](ENVIRONMENT.md) for named and prefix examples, the manual installation outline, source-build procedure, offline-server workflow, verification, and troubleshooting.
-
-## Main entry points
-
-### Inference
-
-- `inference.py`: batch beam inference for ExpAlign and UAlign;
-- `inference_one.py`: beam inference for one product SMILES;
-- `greedy_inference.py`: batch greedy inference for ExpAlign and UAlign.
-
-Beam inference selects its reranking behavior from augmentation count:
-
-- `aug_time == 1` preserves the original `log_logits` behavior;
-- `aug_time > 1` uses ensemble aggregation.
-
-There is no CLI switch that can select a conflicting reranking mode. Greedy output stores one decoded SMILES string under `prediction.answer`.
-
-Run an entry point with `--help` to inspect its current argument contract:
+After activating an environment, run the verifier for the selected RDKit profile:
 
 ```bash
-python inference.py --help
-python inference_one.py --help
-python greedy_inference.py --help
+MATCHRETRO_RDKIT_PROFILE=official bash scripts/test_environment.sh
 ```
 
-Complete public inference examples will be added with the checkpoint/tokenizer manifest so that paths and asset pairings are accurate.
-
-### Training
-
-ExpAlign:
-
-```text
-train_ae_expalign.py
-train_ae_expalign_ddp.py
-train_stageII_expalign.py
-train_stageII_expalign_ddp.py
-```
-
-UAlign:
-
-```text
-train_ae_ualign.py
-train_ae_ualign_ddp.py
-train_stageII_ualign.py
-train_stageII_ualign_ddp.py
-```
-
-Stage-I checkpoint, Stage-II checkpoint, data, tokenizer, and EMA pairings will be documented together when the public assets are finalized. Until then, use `python <entrypoint> --help` for the code-level interface and do not infer a production command from an unrelated experiment log.
-
-## Modified RDKit in one minute
-
-`Chem.MolToSmilesGivenOrder` is used only when constructing aligned training labels. Inference does not call this API and can therefore use the official RDKit package installed directly from conda-forge:
+or:
 
 ```bash
-conda install conda-forge::rdkit=2024.09.2
+MATCHRETRO_RDKIT_PROFILE=modified bash scripts/test_environment.sh
 ```
 
-The training build uses the official `Release_2024_09` source plus [`rdkit_modified_code.zip`](rdkit_modified_code.zip). A correctly installed modified package reports:
+The verifier checks dependency versions, the selected RDKit profile, CUDA availability, ExpAlign/UAlign imports, and a model-layer forward pass. The modified build additionally runs RDKit's CTest suite and focused traversal/chemical-equivalence tests for `MolToSmilesGivenOrder`. Set `MATCHRETRO_ALLOW_CPU=1` only for an intentional CPU-only check.
+
+#### Modified RDKit marker
+
+A correctly installed modified training package reports:
 
 ```python
 import rdkit
@@ -132,20 +93,57 @@ assert rdkit.__matchretro_version__ == "2024.09.2+matchretro.1"
 assert hasattr(Chem, "MolToSmilesGivenOrder")
 ```
 
-The upstream `rdkit.__version__` is preserved for compatibility; `rdkit.__matchretro_version__` is the explicit patch marker.
+The upstream `rdkit.__version__` is preserved for compatibility; `rdkit.__matchretro_version__` is the explicit MatchRetro patch marker.
 
-## Verification
+## Training
 
-After activating an environment, run:
+Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. The aligned-label construction path is the only part that requires the modified RDKit described above.
 
-```bash
-MATCHRETRO_RDKIT_PROFILE=official bash scripts/test_environment.sh
+### ExpAlign
+
+```text
+train_ae_expalign.py
+train_ae_expalign_ddp.py
+train_stageII_expalign.py
+train_stageII_expalign_ddp.py
 ```
 
-or, for the modified training profile:
+### UAlign
 
-```bash
-MATCHRETRO_RDKIT_PROFILE=modified bash scripts/test_environment.sh
+```text
+train_ae_ualign.py
+train_ae_ualign_ddp.py
+train_stageII_ualign.py
+train_stageII_ualign_ddp.py
 ```
 
-The verifier checks the selected RDKit profile, dependency versions, CUDA availability, ExpAlign/UAlign imports, and a model-layer forward pass. Set `MATCHRETRO_ALLOW_CPU=1` only for an intentional CPU-only smoke test. The modified source build additionally runs the complete RDKit CTest suite and focused traversal/chemical-equivalence tests for `MolToSmilesGivenOrder`.
+Use `python <entrypoint> --help` to inspect the current argument contract. Select the dataset, tokenizer, model architecture, EMA configuration, and checkpoints from one matching published-data variant; the corresponding entries will be linked in [Published Data](#published-data) as they are added.
+
+## Inference
+
+Inference does not construct aligned training labels and therefore does not require the modified RDKit. The official `conda-forge` RDKit profile is sufficient for ordinary evaluation and prediction.
+
+### Entry points
+
+- `inference.py`: batch beam inference for ExpAlign and UAlign;
+- `inference_one.py`: beam inference for one product SMILES;
+- `greedy_inference.py`: batch greedy inference for ExpAlign and UAlign.
+
+Inspect the current argument contract with:
+
+```bash
+python inference.py --help
+python inference_one.py --help
+python greedy_inference.py --help
+```
+
+### Beam reranking behavior
+
+The reranking mode is determined by the augmentation count; there is no CLI switch that can select a conflicting mode:
+
+- `aug_time == 1` preserves the original `log_logits` behavior;
+- `aug_time > 1` uses ensemble aggregation internally.
+
+### Greedy output
+
+Greedy inference emits one decoded SMILES string under `prediction.answer` in the answer JSON. Complete public inference commands will be linked with the matching checkpoint and tokenizer manifest in [Published Data](#published-data).
