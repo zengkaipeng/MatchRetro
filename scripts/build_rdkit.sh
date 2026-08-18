@@ -13,7 +13,7 @@ Options:
   --install-mode conda|intree  Install into the active Conda environment or
                                the source tree (default: conda).
   --build-dir PATH              CMake build directory.
-  --jobs N                     Parallel build/test jobs (default: nproc).
+  --jobs N                     Parallel CMake build and CTest jobs (default: 8).
   --fresh                      Reconfigure with CMake's --fresh option.
   --skip-ctest                 Skip the upstream CTest suite.
   -h, --help                   Show this help.
@@ -23,7 +23,7 @@ EOF
 SOURCE_DIR=""
 INSTALL_MODE="conda"
 BUILD_DIR=""
-JOBS="$(nproc 2>/dev/null || echo 1)"
+JOBS=8
 FRESH=0
 RUN_CTEST=1
 

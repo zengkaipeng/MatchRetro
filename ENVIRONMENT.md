@@ -51,8 +51,7 @@ bash scripts/setup_environment.sh \
   -p /data/conda-envs/matchretro-training \
   --rdkit-profile modified \
   --install-mode conda \
-  --pyg-extensions always \
-  --jobs 8
+  --pyg-extensions always
 ```
 
 Activate it later using the path you selected:
@@ -74,6 +73,25 @@ Run the following to see every option:
 ```bash
 bash scripts/setup_environment.sh --help
 ```
+
+## Setup script option reference
+
+The environment setup script accepts the following options. Values such as names, paths, and job counts are user-selectable; the examples in this guide are not fixed requirements.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-n NAME`, `--env-name NAME` | `matchretro` when no prefix is given | Create or reuse a named Conda environment. This cannot be combined with `--env-prefix`. |
+| `-p PATH`, `--env-prefix PATH` | None | Create or reuse a Conda environment at an explicit path. This cannot be combined with `--env-name`. |
+| `--rdkit-profile official` or `modified` | `modified` | Use official conda-forge RDKit for checkpoint-only inference, or build the MatchRetro-modified RDKit for aligned-label construction and training. |
+| `--install-mode conda` or `intree` | `conda` | Choose where a modified RDKit source build is installed. `conda` installs into the selected environment and is recommended for normal use. `intree` is intended for RDKit development and requires temporary environment-variable exports. This option has no build effect with the `official` profile. |
+| `--work-dir PATH` | `REPO/.build` | Set the root for RDKit downloads, build files, and setup-owned Conda, Pip, and temporary caches. Existing contents are reused when possible. |
+| `--rdkit-source PATH` | Download `Release_2024_09` under the work directory | Reuse an existing RDKit source tree instead of downloading one. This is valid only with the `modified` profile; the setup script still verifies and applies the bundled MatchRetro overlay. |
+| `--pyg-extensions always` or `never` | `always` | Install or deliberately skip the five matching compiled PyG extension packages. `always` is recommended for both training and practical inference. |
+| `--jobs N` | `8` | Set the parallel worker count for both `cmake --build --parallel N` and `ctest --parallel N` when compiling the modified RDKit. It does not control Conda solving, downloads, or the official RDKit profile. |
+| `--allow-cpu` | Disabled | Skip the CUDA-device smoke-test gate. This does not replace the CUDA-enabled PyTorch packages with CPU-only builds. |
+| `-h`, `--help` | N/A | Print the command-line help and exit. |
+
+Eight parallel workers provide a predictable default for both compilation and CTest. Reduce `--jobs` on a memory-constrained server; increase it only when the available CPU and memory can support more concurrent compiler or test processes.
 
 ## What the setup script installs
 
@@ -157,11 +175,12 @@ conda activate matchretro-training
 
 bash scripts/build_rdkit.sh \
   --source /path/to/rdkit-Release_2024_09 \
-  --install-mode conda \
-  --jobs 8
+  --install-mode conda
 ```
 
 The build script runs RDKit's tests and then checks the installed package.
+
+If `--jobs` is omitted here, the standalone build also defaults to eight workers. The same value is used for CMake compilation and CTest; pass a smaller value when the machine cannot support eight concurrent jobs.
 
 ## Servers without GitHub access
 

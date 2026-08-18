@@ -44,8 +44,7 @@ bash scripts/setup_environment.sh \
   -n matchretro-training \
   --rdkit-profile modified \
   --install-mode conda \
-  --pyg-extensions always \
-  --jobs 8
+  --pyg-extensions always
 ```
 
 The training build starts from the official RDKit `Release_2024_09` source and applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip). It is installed into the Conda prefix, so normal downstream commands need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. For a manually assembled checkpoint-only inference environment, the corresponding official package can be installed directly with `conda install conda-forge::rdkit=2024.09.2`.

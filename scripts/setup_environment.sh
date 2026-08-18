@@ -19,7 +19,7 @@ Options:
                                (default: modified).
   --install-mode conda|intree  RDKit install mode (default: conda).
   --pyg-extensions MODE        never or always (default: always).
-  --jobs N                     Parallel RDKit build/test jobs.
+  --jobs N                     Parallel CMake build and CTest jobs (default: 8).
   --allow-cpu                  Skip the default CUDA-device smoke-test gate.
   -h, --help                   Show this help.
 
@@ -40,7 +40,7 @@ RDKIT_SOURCE=""
 RDKIT_PROFILE="modified"
 INSTALL_MODE="conda"
 PYG_EXTENSIONS="always"
-JOBS="$(nproc 2>/dev/null || echo 1)"
+JOBS=8
 ALLOW_CPU=0
 RDKIT_TAG="Release_2024_09"
 RDKIT_OVERLAY="$REPO_ROOT/rdkit_modified_code.zip"
