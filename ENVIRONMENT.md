@@ -21,9 +21,9 @@ The difference is the RDKit package:
 
 Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended for training and practical inference. The setup checks for a working CUDA device by default.
 
-## 2. Choose where the environment lives
+## 2. Choose an environment location and run setup
 
-Use either a Conda environment name or an explicit filesystem path. Do not pass both options in the same command. The names and paths below are examples; replace them with values suitable for your system.
+Use either a Conda environment name or an explicit filesystem path. Do not pass both options in the same command. The environment selector and RDKit profile are independent: either `--rdkit-profile official` or `--rdkit-profile modified` can be combined with a name or a prefix. The names and paths below are examples; replace them with values suitable for your system.
 
 ### Example: named environment
 
@@ -32,7 +32,8 @@ Choose any valid Conda environment name. For example, the following command crea
 ```bash
 bash scripts/setup_environment.sh \
   -n matchretro-inference \
-  --rdkit-profile official
+  --rdkit-profile official \
+  --pyg-extensions always
 ```
 
 Activate it later using the name you selected:
@@ -49,6 +50,8 @@ Choose any suitable prefix path under a writable parent directory when the envir
 bash scripts/setup_environment.sh \
   -p /data/conda-envs/matchretro-training \
   --rdkit-profile modified \
+  --install-mode conda \
+  --pyg-extensions always \
   --jobs 8
 ```
 
@@ -62,31 +65,9 @@ The long forms `--env-name` and `--env-prefix` are equivalent to `-n` and `-p`. 
 
 Repository-local prefix environments such as `-p envs/matchretro-training` are supported. The repository ignores `envs/` so an environment is not accidentally committed.
 
-## 3. Recommended commands
-
-### Checkpoint-only inference
-
-```bash
-bash scripts/setup_environment.sh \
-  -n matchretro-inference \
-  --rdkit-profile official \
-  --pyg-extensions always
-```
-
 The compiled PyG operators are recommended for inference as well as training. Their speed benefit depends on graph size, batch size, and workload, but installing them avoids leaving available PyG acceleration paths unused.
 
-### Training
-
-```bash
-bash scripts/setup_environment.sh \
-  -n matchretro-training \
-  --rdkit-profile modified \
-  --install-mode conda \
-  --pyg-extensions always \
-  --jobs 8
-```
-
-The modified RDKit is installed into the Conda environment. After setup, normal use requires only `conda activate`; you do not need to export `RDBASE`, `PYTHONPATH`, or `LD_LIBRARY_PATH` each time.
+With `--install-mode conda`, the modified RDKit is installed into the selected Conda environment. After setup, normal use requires only `conda activate`; you do not need to export `RDBASE`, `PYTHONPATH`, or `LD_LIBRARY_PATH` each time.
 
 Run the following to see every option:
 
