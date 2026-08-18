@@ -7,8 +7,7 @@ from tqdm import tqdm
 from ..chemistry_parse import cano_mol
 from ..data_utils import should_early_stop_by_best_epoch
 from ..inference_tools import (
-    greedy_inference_expalign,
-    greedy_inference_ualign,
+    greedy_inference_by_model,
 )
 from .common import MetricCollector, MetricManager
 
@@ -196,31 +195,19 @@ def eval_greedy_canonical(
         start_tokens, references = _extract_starts_and_references(
             targets, end_token=end_token
         )
-        if model_type == "ualign":
-            predictions = greedy_inference_ualign(
-                model=model,
-                prod=graphs,
-                start_tokens=start_tokens,
-                device=device,
-                tokenizer=tokenizer,
-                max_len=max_len,
-                pad_token=pad_token,
-                end_token=end_token,
-                use_kv_cache=True,
-            )
-        else:
-            predictions = greedy_inference_expalign(
-                model=model,
-                prod=graphs,
-                start_tokens=start_tokens,
-                atom_symbols=atom_symbols,
-                device=device,
-                tokenizer=tokenizer,
-                max_len=max_len,
-                pad_token=pad_token,
-                end_token=end_token,
-                use_kv_cache=True,
-            )
+        predictions = greedy_inference_by_model(
+            model_type=model_type,
+            model=model,
+            prod=graphs,
+            start_tokens=start_tokens,
+            atom_symbols=atom_symbols,
+            device=device,
+            tokenizer=tokenizer,
+            max_len=max_len,
+            pad_token=pad_token,
+            end_token=end_token,
+            use_kv_cache=True,
+        )
 
         if len(predictions) != len(references):
             raise RuntimeError(

@@ -15,10 +15,12 @@ from .data_utils import (
     get_rxn_special_tokens,
 )
 from .tokenlizer import DEFAULT_SP
+from .inference_tools import beam_search_by_model, greedy_inference_by_model
 
 
 @dataclass(frozen=True)
 class InferenceRuntime:
+    model_type: str
     model: torch.nn.Module
     tokenizer: object
     model_arch: dict
@@ -172,6 +174,7 @@ def load_inference_runtime(args):
     model.load_state_dict(weight)
 
     return InferenceRuntime(
+        model_type=args.model_type,
         model=model,
         tokenizer=tokenizer,
         model_arch=model_arch,
@@ -179,6 +182,60 @@ def load_inference_runtime(args):
         use_rxn_class=use_rxn_class,
         collate_fn=collate_fn,
     )
+
+
+def unpack_inference_batch(model_type, batch):
+    if model_type == "matchretro":
+        graphs, start_tokens, atom_symbols, raw_infos = batch
+    elif model_type == "ualign":
+        graphs, start_tokens, raw_infos = batch
+        atom_symbols = None
+    else:
+        raise ValueError(f"Unsupported inference model: {model_type}")
+    return graphs, start_tokens, atom_symbols, raw_infos
+
+
+def run_beam_decode(runtime, batch, args):
+    graphs, start_tokens, atom_symbols, raw_infos = unpack_inference_batch(
+        runtime.model_type, batch
+    )
+    answers = beam_search_by_model(
+        model_type=runtime.model_type,
+        model=runtime.model,
+        prod=graphs,
+        start_tokens=start_tokens,
+        atom_symbols=atom_symbols,
+        device=runtime.device,
+        tokenizer=runtime.tokenizer,
+        beam_size=args.beam_size,
+        beam_token=args.beam_token,
+        beam_match=args.beam_match,
+        max_len=args.max_len,
+        end_token="<END>",
+        pad_token="<PAD>",
+        use_kv_cache=not args.disable_kv_cache,
+    )
+    return answers, raw_infos
+
+
+def run_greedy_decode(runtime, batch, args):
+    graphs, start_tokens, atom_symbols, raw_infos = unpack_inference_batch(
+        runtime.model_type, batch
+    )
+    answers = greedy_inference_by_model(
+        model_type=runtime.model_type,
+        model=runtime.model,
+        prod=graphs,
+        start_tokens=start_tokens,
+        atom_symbols=atom_symbols,
+        device=runtime.device,
+        tokenizer=runtime.tokenizer,
+        max_len=args.max_len,
+        end_token="<END>",
+        pad_token="<PAD>",
+        use_kv_cache=not args.disable_kv_cache,
+    )
+    return answers, raw_infos
 
 
 def is_cuda_oom_error(exc):

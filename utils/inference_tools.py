@@ -130,7 +130,7 @@ def beam_search_ualign(
     )
 
 
-def greedy_inference_expalign(
+def greedy_inference_matchretro(
     model,
     prod,
     start_tokens,
@@ -184,7 +184,7 @@ def greedy_inference_expalign(
     return sm_seq, token_pos
 
 
-def beam_search_expalign(
+def beam_search_matchretro(
     model,
     prod,
     start_tokens,
@@ -247,3 +247,78 @@ def beam_search_expalign(
     if not return_token_pos:
         return answers
     return answers, out_pos
+
+
+def greedy_inference_by_model(
+    model_type,
+    model,
+    prod,
+    start_tokens,
+    device,
+    tokenizer,
+    atom_symbols=None,
+    **kwargs,
+):
+    if model_type == "ualign":
+        return greedy_inference_ualign(
+            model=model,
+            prod=prod,
+            start_tokens=start_tokens,
+            device=device,
+            tokenizer=tokenizer,
+            **kwargs,
+        )
+    if model_type == "matchretro":
+        if atom_symbols is None:
+            raise ValueError("MatchRetro greedy inference requires atom_symbols")
+        return greedy_inference_matchretro(
+            model=model,
+            prod=prod,
+            start_tokens=start_tokens,
+            atom_symbols=atom_symbols,
+            device=device,
+            tokenizer=tokenizer,
+            **kwargs,
+        )
+    raise ValueError(f"Unsupported inference model: {model_type}")
+
+
+def beam_search_by_model(
+    model_type,
+    model,
+    prod,
+    start_tokens,
+    device,
+    tokenizer,
+    atom_symbols=None,
+    beam_size=20,
+    beam_token=None,
+    beam_match=5,
+    **kwargs,
+):
+    if model_type == "ualign":
+        return beam_search_ualign(
+            model=model,
+            prod=prod,
+            start_tokens=start_tokens,
+            device=device,
+            tokenizer=tokenizer,
+            beam_size=beam_size,
+            **kwargs,
+        )
+    if model_type == "matchretro":
+        if atom_symbols is None:
+            raise ValueError("MatchRetro beam search requires atom_symbols")
+        return beam_search_matchretro(
+            model=model,
+            prod=prod,
+            start_tokens=start_tokens,
+            atom_symbols=atom_symbols,
+            device=device,
+            tokenizer=tokenizer,
+            beam_size=beam_size,
+            beam_token=beam_token,
+            beam_match=beam_match,
+            **kwargs,
+        )
+    raise ValueError(f"Unsupported inference model: {model_type}")

@@ -10,8 +10,8 @@ from utils.inference_runtime import (
     add_model_bundle_arguments,
     load_inference_runtime,
     resolve_inference_arguments,
+    run_beam_decode,
 )
-from utils.inference_tools import beam_search_expalign, beam_search_ualign
 from utils.rerank import rerank_predictions
 
 
@@ -90,37 +90,7 @@ def main():
     )
 
     batch = next(iter(loader))
-    if args.model_type == "matchretro":
-        data, start_tokens, atom_symbols, _ = batch
-        answers = beam_search_expalign(
-            model=runtime.model,
-            prod=data,
-            start_tokens=start_tokens,
-            atom_symbols=atom_symbols,
-            device=runtime.device,
-            tokenizer=runtime.tokenizer,
-            beam_size=args.beam_size,
-            beam_token=args.beam_token,
-            beam_match=args.beam_match,
-            max_len=args.max_len,
-            end_token="<END>",
-            pad_token="<PAD>",
-            use_kv_cache=not args.disable_kv_cache,
-        )
-    else:
-        data, start_tokens, _ = batch
-        answers = beam_search_ualign(
-            model=runtime.model,
-            prod=data,
-            start_tokens=start_tokens,
-            device=runtime.device,
-            tokenizer=runtime.tokenizer,
-            beam_size=args.beam_size,
-            max_len=args.max_len,
-            end_token="<END>",
-            pad_token="<PAD>",
-            use_kv_cache=not args.disable_kv_cache,
-        )
+    answers, _ = run_beam_decode(runtime, batch, args)
 
     if len(answers) != args.aug_time:
         raise RuntimeError(

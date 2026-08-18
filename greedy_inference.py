@@ -1,5 +1,4 @@
 import argparse
-import json
 import os
 
 from torch.utils.data import DataLoader
@@ -13,12 +12,10 @@ from utils.inference_runtime import (
     is_cuda_oom_error,
     load_inference_runtime,
     resolve_inference_arguments,
+    run_greedy_decode,
     write_oom_batch_context,
 )
-from utils.inference_tools import (
-    greedy_inference_expalign,
-    greedy_inference_ualign,
-)
+from utils.prediction_io import IncrementalPredictionWriter
 
 
 def _format_output_records(answers, raw_infos):
@@ -113,41 +110,17 @@ def main():
         num_workers=args.num_workers,
     )
 
-    out_infos, write_counter = [], 0
     os.makedirs(args.output_dir, exist_ok=True)
     output_stem = f"{si}-{ei}"
     out_name = os.path.join(args.output_dir, f"{output_stem}.json")
+    writer = IncrementalPredictionWriter(
+        out_name, args=args, write_every=args.write_every
+    )
 
     for batch_id, batch in enumerate(tqdm(loader)):
         raw_infos = []
         try:
-            if args.model_type == "matchretro":
-                data, start_tokens, atom_symbols, raw_infos = batch
-                answers = greedy_inference_expalign(
-                    model=runtime.model,
-                    prod=data,
-                    start_tokens=start_tokens,
-                    atom_symbols=atom_symbols,
-                    device=runtime.device,
-                    tokenizer=runtime.tokenizer,
-                    max_len=args.max_len,
-                    end_token="<END>",
-                    pad_token="<PAD>",
-                    use_kv_cache=not args.disable_kv_cache,
-                )
-            else:
-                data, start_tokens, raw_infos = batch
-                answers = greedy_inference_ualign(
-                    model=runtime.model,
-                    prod=data,
-                    start_tokens=start_tokens,
-                    device=runtime.device,
-                    tokenizer=runtime.tokenizer,
-                    max_len=args.max_len,
-                    end_token="<END>",
-                    pad_token="<PAD>",
-                    use_kv_cache=not args.disable_kv_cache,
-                )
+            answers, raw_infos = run_greedy_decode(runtime, batch, args)
         except Exception as exc:
             if not is_cuda_oom_error(exc):
                 raise
@@ -165,15 +138,9 @@ def main():
             raise SystemExit(1) from exc
 
         batch_records = _format_output_records(answers, raw_infos)
-        out_infos.extend(batch_records)
-        write_counter += len(batch_records)
-        if write_counter >= args.write_every:
-            write_counter %= args.write_every
-            with open(out_name, "w") as fout:
-                json.dump({"args": vars(args), "answer": out_infos}, fout, indent=4)
+        writer.extend(batch_records)
 
-    with open(out_name, "w") as fout:
-        json.dump({"args": vars(args), "answer": out_infos}, fout, indent=4)
+    writer.finalize()
 
 
 if __name__ == "__main__":
