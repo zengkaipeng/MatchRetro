@@ -106,7 +106,7 @@ The installation is intentionally split into understandable stages:
 5. Install PyG 2.6.1 and OGB.
 6. Install the remaining runtime packages and confirm `numpy=1.24.3` with the tested SciPy/MKL stack. Numba is allowed to resolve to a compatible version.
 7. For the modified profile, download the official RDKit `Release_2024_09` source, apply the MatchRetro overlay, and compile it.
-8. Run RDKit, CUDA, ExpAlign/UAlign import, and model-layer tests.
+8. Run RDKit, CUDA, MatchRetro/UAlign import, and model-layer tests.
 9. Install the recommended compiled PyG operators and run the tests again.
 
 Numba belongs to the complete MatchRetro Python environment; it is not required to compile RDKit. The full setup resolves Numba together with the pinned numerical stack so Conda can choose a compatible version efficiently. A standalone modified-RDKit build does not require Numba, PyTorch, or PyG unless another downstream pipeline needs them.
@@ -183,7 +183,7 @@ Modified training profile:
 MATCHRETRO_RDKIT_PROFILE=modified bash scripts/test_environment.sh
 ```
 
-The verifier checks dependency versions, the selected RDKit profile, CUDA, ExpAlign/UAlign imports, and a model-layer forward pass. The modified build additionally runs RDKit's CTest suite and the focused tests for `MolToSmilesGivenOrder`.
+The verifier checks dependency versions, the selected RDKit profile, CUDA, MatchRetro/UAlign imports, and a model-layer forward pass. The modified build additionally runs RDKit's CTest suite and the focused tests for `MolToSmilesGivenOrder`.
 
 For an intentional CPU-only import test, pass `--allow-cpu` during setup or set `MATCHRETRO_ALLOW_CPU=1` during standalone verification. This skips the CUDA device check; it does not replace the CUDA-enabled PyTorch packages with CPU-only builds.
 

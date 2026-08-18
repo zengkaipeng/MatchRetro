@@ -42,7 +42,7 @@ def create_log_model(args, model_type=None):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser('Graph Edit Exp, Sparse Model')
+    parser = argparse.ArgumentParser("UAlign Stage-I Training")
     # data / training settings
     parser.add_argument(
         '--train_data_path', required=True, type=str,

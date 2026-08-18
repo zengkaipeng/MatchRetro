@@ -8,7 +8,7 @@ import torch
 from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 
-from model.expalign import ExpAlign
+from model.matchretro import MatchRetro
 from utils.Dataset import (
     SimpleSeqEvalDataset, TransDataset, col_fn_pretrain_expalign
 )
@@ -39,7 +39,7 @@ def create_log_model(args, model_type=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("ExpAlign AE Training")
+    parser = argparse.ArgumentParser("MatchRetro Stage-I Training")
     parser.add_argument(
         "--train_data_path", required=True, type=str,
         help="single csv file path containing training reactions"
@@ -50,7 +50,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--model_arch_path", required=True, type=str,
-        help="json path containing ExpAlign architecture config"
+        help="json path containing MatchRetro architecture config"
     )
     parser.add_argument("--seed", type=int, default=2023, help="random seed")
     parser.add_argument("--bs", type=int, default=512, help="batch size")
@@ -166,7 +166,7 @@ if __name__ == "__main__":
         num_workers=args.num_worker,
     )
 
-    model = ExpAlign(**model_arch).to(device)
+    model = MatchRetro(**model_arch).to(device)
     model.cls_layer.requires_grad_(False)
     model.lg_rep.requires_grad_(False)
     if args.checkpoint != "":

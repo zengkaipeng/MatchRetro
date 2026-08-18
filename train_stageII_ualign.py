@@ -19,10 +19,18 @@ from utils.data_utils import (
     get_rxn_special_tokens,
     load_rxn_class_labels,
     load_tokenizer_from_json,
-    should_early_stop_by_best_epoch,
 )
 from utils.tokenlizer import DEFAULT_SP
-from utils.training import eval_g2s, train_g2s
+from utils.training import (
+    add_greedy_eval_arguments,
+    create_stage2_evaluation_policy,
+    eval_g2s,
+    eval_greedy_canonical,
+    load_model_weights,
+    resolve_greedy_eval_arguments,
+    save_model_weights,
+    train_g2s,
+)
 
 
 def create_log_model(args, model_type=None):
@@ -127,12 +135,14 @@ if __name__ == "__main__":
         default="",
         help="json file containing EMA config",
     )
+    add_greedy_eval_arguments(parser)
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
-    print(args)
 
     with open(args.model_arch_path) as fin:
         model_arch = json.load(fin)
+    resolve_greedy_eval_arguments(parser, args, model_arch)
+    print(args)
     use_rxn_class = model_arch.get("n_class", None) is not None
     sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
 
@@ -185,14 +195,14 @@ if __name__ == "__main__":
     val_loader = DataLoader(
         val_set,
         collate_fn=col_fn_retro,
-        batch_size=args.bs,
+        batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
         shuffle=False,
         num_workers=args.num_worker,
     )
     test_loader = DataLoader(
         test_set,
         collate_fn=col_fn_retro,
-        batch_size=args.bs,
+        batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
         shuffle=False,
         num_workers=args.num_worker,
     )
@@ -221,9 +231,15 @@ if __name__ == "__main__":
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
-    best_cov, best_ep = None, None
-    metric_best_val = {"seq_acc": -1.0, "token_acc": -1.0}
-    metric_best_ep = {k: -1 for k in metric_best_val.keys()}
+    evaluation_policy = create_stage2_evaluation_policy(
+        use_greedy=args.use_greedy_eval,
+        fast_primary_metric="seq_acc",
+        fast_metric_names=("seq_acc", "token_acc"),
+    )
+    metric_best_val, metric_best_ep = (
+        evaluation_policy.new_metric_tracking()
+    )
+    best_selection, best_ep = None, None
 
     log_dir, model_dir, token_dir = create_log_model(
         args, model_arch.get("model", None)
@@ -236,6 +252,9 @@ if __name__ == "__main__":
         "valid_metric": [],
         "test_metric": [],
     }
+    if args.use_greedy_eval:
+        log_info["evaluation_mode"] = "greedy_canonical"
+        log_info["best_test_metric"] = None
 
     with open(log_dir, "w") as fout:
         json.dump(log_info, fout, indent=4)
@@ -263,30 +282,43 @@ if __name__ == "__main__":
             if ema_wrapper is not None else nullcontext()
         )
         with ema_ctx:
-            valid_metric = eval_g2s(
-                loader=val_loader,
-                model=model,
-                tokenizer=tokenizer,
-                pad="<PAD>",
-                end="<END>",
-                device=device,
-                unk="<UNK>",
-            )
-            test_metric = eval_g2s(
-                loader=test_loader,
-                model=model,
-                tokenizer=tokenizer,
-                pad="<PAD>",
-                end="<END>",
-                device=device,
-                unk="<UNK>",
-            )
+            if args.use_greedy_eval:
+                valid_metric = eval_greedy_canonical(
+                    loader=val_loader,
+                    model=model,
+                    model_type="ualign",
+                    device=device,
+                    tokenizer=tokenizer,
+                    max_len=args.max_len,
+                ).get_all_value_dict()
+                test_metric = None
+            else:
+                valid_metric = eval_g2s(
+                    loader=val_loader,
+                    model=model,
+                    tokenizer=tokenizer,
+                    pad="<PAD>",
+                    end="<END>",
+                    device=device,
+                    unk="<UNK>",
+                )
+                test_metric = eval_g2s(
+                    loader=test_loader,
+                    model=model,
+                    tokenizer=tokenizer,
+                    pad="<PAD>",
+                    end="<END>",
+                    device=device,
+                    unk="<UNK>",
+                )
             log_info["valid_metric"].append(valid_metric)
-            log_info["test_metric"].append(test_metric)
+            if test_metric is not None:
+                log_info["test_metric"].append(test_metric)
 
             print("[TRAIN]", log_info["train_loss"][-1])
             print("[VALID]", log_info["valid_metric"][-1])
-            print("[TEST]", log_info["test_metric"][-1])
+            if test_metric is not None:
+                print("[TEST]", log_info["test_metric"][-1])
 
             if ep >= args.warmup:
                 lr_scher.step()
@@ -295,24 +327,41 @@ if __name__ == "__main__":
             with open(log_dir, "w") as fout:
                 json.dump(log_info, fout, indent=4)
 
-            valid_seq = valid_metric["seq_acc"]
-            if best_cov is None or valid_seq > best_cov:
-                best_cov, best_ep = valid_seq, ep
-                torch.save(model.state_dict(), model_dir)
-
-        for k, v in valid_metric.items():
-            if v > metric_best_val[k]:
-                metric_best_val[k] = v
-                metric_best_ep[k] = ep
+            evaluation_policy.update_metric_tracking(
+                metric_best_val, metric_best_ep, valid_metric, ep
+            )
+            selection = evaluation_policy.selection_key(valid_metric)
+            if best_selection is None or selection > best_selection:
+                best_selection, best_ep = selection, ep
+                save_model_weights(model, model_dir)
 
         if (
             args.early_stop >= 5
             and ep + 1 >= max(args.kill_protect, args.early_stop)
         ):
-            if should_early_stop_by_best_epoch(
+            if evaluation_policy.should_early_stop(
                 metric_best_ep, ep, args.early_stop
             ):
                 break
 
+    if best_ep is None:
+        raise RuntimeError("Training completed without a selected checkpoint")
+
     print("[BEST EP]", best_ep)
-    print("[BEST TEST]", log_info["test_metric"][best_ep])
+    if args.use_greedy_eval:
+        load_model_weights(model, model_dir, device)
+        best_test_metric = eval_greedy_canonical(
+            loader=test_loader,
+            model=model,
+            model_type="ualign",
+            device=device,
+            tokenizer=tokenizer,
+            max_len=args.max_len,
+        ).get_all_value_dict()
+        log_info["best_epoch"] = best_ep
+        log_info["best_test_metric"] = best_test_metric
+        with open(log_dir, "w") as fout:
+            json.dump(log_info, fout, indent=4)
+        print("[BEST TEST]", best_test_metric)
+    else:
+        print("[BEST TEST]", log_info["test_metric"][best_ep])

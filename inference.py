@@ -1,188 +1,76 @@
 import argparse
 import json
 import os
-import pickle
 
-import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from model.expalign import ExpAlign
-from model.ualign import UAlign
-from utils.Dataset import (
-    InferenceDataset2D,
-    col_fn_Inference,
-    col_fn_Inference_expalign,
+from utils.Dataset import InferenceDataset2D
+from utils.data_utils import load_inference_data
+from utils.inference_runtime import (
+    add_beam_arguments,
+    add_generation_arguments,
+    add_model_bundle_arguments,
+    is_cuda_oom_error,
+    load_inference_runtime,
+    resolve_inference_arguments,
+    write_oom_batch_context,
 )
-from utils.data_utils import (
-    ensure_tokenizer_special_tokens,
-    fix_seed,
-    get_rxn_special_tokens,
-    load_inference_data,
-)
-from utils.tokenlizer import DEFAULT_SP
 from utils.inference_tools import beam_search_expalign, beam_search_ualign
-from utils.rerank import get_rank_compute, rerank_predictions
+from utils.rerank import rerank_predictions
 
 
-def _is_cuda_oom_error(exc):
-    if isinstance(exc, torch.cuda.OutOfMemoryError):
-        return True
-    if isinstance(exc, RuntimeError):
-        return "out of memory" in str(exc).lower()
-    return False
-
-
-def _normalize_raw_info_list(raw_info_list):
-    normalized = []
-    for info in raw_info_list:
-        if hasattr(info, "to_dict"):
-            normalized.append(info.to_dict())
-        elif isinstance(info, dict):
-            normalized.append(dict(info))
-        else:
-            normalized.append(info)
-    return normalized
-
-
-def _extract_product_infos(raw_info_list):
-    products = []
-    for info in raw_info_list:
-        query = None
-        if hasattr(info, "get"):
-            query = info.get("reactants>reagents>production", None)
-        if isinstance(query, str) and ">>" in query:
-            products.append(query.split(">>", 1)[1].strip())
-        else:
-            products.append(None)
-    return products
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser("Unified Inference for UAlign/ExpAlign")
-    parser.add_argument(
-        "--model_type",
-        default="ualign",
-        choices=["ualign", "expalign"],
-        help="which model to run for inference",
+def build_parser():
+    parser = argparse.ArgumentParser(
+        "Batch beam-search inference for MatchRetro and the UAlign baseline"
     )
+    add_model_bundle_arguments(parser)
     parser.add_argument(
-        "--data_path", required=True, type=str,
-        help="csv path containing inference reactions"
+        "--data_path",
+        required=True,
+        type=str,
+        help="csv path containing inference reactions",
     )
-    parser.add_argument(
-        "--seed", type=int, default=2023, help="random seed"
-    )
-    parser.add_argument(
-        "--device", default=-1, type=int, help="cuda device id"
-    )
-    parser.add_argument(
-        "--checkpoint", type=str, required=True,
-        help="checkpoint path"
-    )
-    parser.add_argument(
-        "--model_arch_path", required=True, type=str,
-        help="json path of model architecture"
-    )
-    parser.add_argument(
-        "--token_ckpt", type=str, required=True,
-        help="tokenizer checkpoint path"
-    )
-    parser.add_argument(
-        "--max_len", default=500, type=int,
-        help="max number of generated tokens"
-    )
+    add_generation_arguments(parser, num_workers_default=4)
     parser.add_argument(
         "--bs", type=int, default=32, help="batch size for inference"
     )
     parser.add_argument(
-        "--num_workers", type=int, default=4,
-        help="num workers for dataloader"
+        "--output_dir", type=str, required=True, help="folder for output json"
     )
     parser.add_argument(
-        "--output_dir", type=str, required=True,
-        help="folder for output json"
-    )
-    parser.add_argument(
-        "--start_id", default=1, type=int,
-        help="start row id (1-based, inclusive)"
-    )
-    parser.add_argument(
-        "--end_id", default=-1, type=int,
-        help="end row id (1-based, inclusive), negative means all"
-    )
-    parser.add_argument(
-        "--aug_time", default=1, type=int,
-        help="smiles augmentation count per sample"
-    )
-    parser.add_argument(
-        "--beam_size",
+        "--start_id",
+        default=1,
         type=int,
-        default=20,
-        help="base beam size for sequence decoding",
+        help="start row id (1-based, inclusive)",
     )
     parser.add_argument(
-        "--beam_token",
+        "--end_id",
+        default=-1,
         type=int,
-        default=None,
-        help="ExpAlign token beam size; None means using beam_size",
+        help="end row id (1-based, inclusive), negative means all",
     )
+    add_beam_arguments(parser)
     parser.add_argument(
-        "--beam_match",
+        "--write_every",
         type=int,
-        default=5,
-        help="beam size for ExpAlign match-position decoding",
+        default=1000,
+        help="flush interval for saving intermediate results",
     )
-    parser.add_argument(
-        "--disable_kv_cache",
-        action="store_true",
-        help="disable KV cache in decoding and recompute decoder states each step",
-    )
-    parser.add_argument(
-        "--write_every", type=int, default=1000,
-        help="flush interval for saving intermediate results"
-    )
-    parser.add_argument(
-        "--score_alpha",
-        type=float,
-        default=0.1,
-        help="ensemble reciprocal-rank alpha used when aug_time > 1",
-    )
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
-    args.rank_compute = get_rank_compute(args.aug_time)
+    resolve_inference_arguments(parser, args)
+    if args.write_every <= 0:
+        parser.error("--write_every must be positive")
     print(args)
 
-    if not torch.cuda.is_available() or args.device < 0:
-        device = torch.device("cpu")
-    else:
-        device = torch.device(f"cuda:{args.device}")
-
-    fix_seed(args.seed)
-    with open(args.token_ckpt, "rb") as fin:
-        tokenizer = pickle.load(fin)
-    with open(args.model_arch_path) as fin:
-        model_arch = json.load(fin)
-    model_arch = dict(model_arch)
-    use_rxn_class = model_arch.get("n_class", None) is not None
-    sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
-    tokenizer = ensure_tokenizer_special_tokens(tokenizer, sp_token)
-    model_arch["n_words"] = tokenizer.get_token_size()
-
-    if args.model_type == "ualign":
-        model = UAlign(**model_arch).to(device).eval()
-    else:
-        model = ExpAlign(**model_arch).to(device).eval()
-        if tokenizer.token_to_atom is None:
-            raise ValueError(
-                "ExpAlign inference requires tokenizer with token_to_atom"
-            )
-
-    print(f"[INFO] Loading model weight in {args.checkpoint}")
-    weight = torch.load(args.checkpoint, map_location=device)
-    model.load_state_dict(weight)
-
-    print("[INFO] padding index", tokenizer.token2idx["<PAD>"])
-    print("[INFO] end_idx", tokenizer.token2idx["<END>"])
+    runtime = load_inference_runtime(args)
+    print("[INFO] padding index", runtime.tokenizer.token2idx["<PAD>"])
+    print("[INFO] end_idx", runtime.tokenizer.token2idx["<END>"])
 
     prods, clas, rxns, si, ei = load_inference_data(
         args.data_path,
@@ -190,24 +78,18 @@ if __name__ == "__main__":
         start_id=args.start_id,
         end_id=args.end_id,
         return_range=True,
-        require_class=use_rxn_class,
-        num_class=model_arch.get("n_class", None),
+        require_class=runtime.use_rxn_class,
+        num_class=runtime.model_arch.get("n_class"),
     )
-
     dataset = InferenceDataset2D(
         products=prods,
         raw_infos=rxns,
         aug_time=args.aug_time,
-        rxn_class=clas if use_rxn_class else None,
-    )
-    collate_fn = (
-        col_fn_Inference_expalign
-        if args.model_type == "expalign"
-        else col_fn_Inference
+        rxn_class=clas if runtime.use_rxn_class else None,
     )
     loader = DataLoader(
         dataset,
-        collate_fn=collate_fn,
+        collate_fn=runtime.collate_fn,
         shuffle=False,
         batch_size=args.bs,
         num_workers=args.num_workers,
@@ -215,19 +97,21 @@ if __name__ == "__main__":
 
     out_infos, write_counter = [], 0
     os.makedirs(args.output_dir, exist_ok=True)
-    out_name = os.path.join(args.output_dir, f"{si}-{ei}.json")
+    output_stem = f"{si}-{ei}"
+    out_name = os.path.join(args.output_dir, f"{output_stem}.json")
 
     for batch_id, batch in enumerate(tqdm(loader)):
+        raw_infos = []
         try:
-            if args.model_type == "expalign":
-                data, st, atom_syms, rinfo = batch
+            if args.model_type == "matchretro":
+                data, start_tokens, atom_symbols, raw_infos = batch
                 answers = beam_search_expalign(
-                    model=model,
+                    model=runtime.model,
                     prod=data,
-                    start_tokens=st,
-                    atom_symbols=atom_syms,
-                    device=device,
-                    tokenizer=tokenizer,
+                    start_tokens=start_tokens,
+                    atom_symbols=atom_symbols,
+                    device=runtime.device,
+                    tokenizer=runtime.tokenizer,
                     beam_size=args.beam_size,
                     beam_token=args.beam_token,
                     beam_match=args.beam_match,
@@ -237,13 +121,13 @@ if __name__ == "__main__":
                     use_kv_cache=not args.disable_kv_cache,
                 )
             else:
-                data, st, rinfo = batch
+                data, start_tokens, raw_infos = batch
                 answers = beam_search_ualign(
-                    model=model,
+                    model=runtime.model,
                     prod=data,
-                    start_tokens=st,
-                    device=device,
-                    tokenizer=tokenizer,
+                    start_tokens=start_tokens,
+                    device=runtime.device,
+                    tokenizer=runtime.tokenizer,
                     beam_size=args.beam_size,
                     max_len=args.max_len,
                     end_token="<END>",
@@ -251,52 +135,55 @@ if __name__ == "__main__":
                     use_kv_cache=not args.disable_kv_cache,
                 )
         except Exception as exc:
-            if not _is_cuda_oom_error(exc):
+            if not is_cuda_oom_error(exc):
                 raise
-
-            fail_infos = _normalize_raw_info_list(rinfo)
-            fail_products = _extract_product_infos(fail_infos)
-            fail_path = os.path.join(args.output_dir, f"{si}-{ei}_oom_batch.json")
-            fail_ctx = {
-                "args": args.__dict__,
-                "batch_id": batch_id,
-                "products": fail_products,
-                "raw_info_batch": fail_infos,
-            }
-            with open(fail_path, "w") as fout:
-                json.dump(fail_ctx, fout, indent=4, ensure_ascii=False)
-
+            fail_path, fail_products = write_oom_batch_context(
+                args.output_dir,
+                output_stem,
+                batch_id,
+                raw_infos,
+                args,
+            )
             print(
                 "[FATAL] CUDA OOM remains after KV-cache fallback. "
                 f"Batch raw info written to {fail_path}"
             )
             print("[FATAL] Product list for manual verification:")
-            for prod in fail_products:
-                print(prod)
+            for product in fail_products:
+                print(product)
             raise SystemExit(1) from exc
 
-        assert len(answers) % args.aug_time == 0, "aug error"
-        for i in range(0, len(answers), args.aug_time):
-            tid = i // args.aug_time
-            preds = rerank_predictions(
-                answers[i: i + args.aug_time],
-                rank_compute=args.rank_compute,
+        if len(answers) % args.aug_time != 0:
+            raise RuntimeError(
+                "Beam answer count is not divisible by aug_time: "
+                f"{len(answers)} vs {args.aug_time}"
+            )
+        for offset in range(0, len(answers), args.aug_time):
+            raw_index = offset // args.aug_time
+            predictions = rerank_predictions(
+                answers[offset: offset + args.aug_time],
+                aug_time=args.aug_time,
                 canonicalize=True,
                 score_alpha=args.score_alpha,
             )
+            raw_info = raw_infos[raw_index]
             out_infos.append({
-                "query": rinfo[tid]["reactants>reagents>production"],
-                "idx": rinfo[tid]["id"],
-                "rxn_class": rinfo[tid].get("class", None),
-                "prediction": preds,
-                "answer": rinfo[tid]["answer"],
+                "query": raw_info["reactants>reagents>production"],
+                "idx": raw_info["id"],
+                "rxn_class": raw_info.get("class"),
+                "prediction": predictions,
+                "answer": raw_info["answer"],
             })
 
         write_counter += len(answers) // args.aug_time
         if write_counter >= args.write_every:
             write_counter %= args.write_every
             with open(out_name, "w") as fout:
-                json.dump({"args": args.__dict__, "answer": out_infos}, fout, indent=4)
+                json.dump({"args": vars(args), "answer": out_infos}, fout, indent=4)
 
     with open(out_name, "w") as fout:
-        json.dump({"args": args.__dict__, "answer": out_infos}, fout, indent=4)
+        json.dump({"args": vars(args), "answer": out_infos}, fout, indent=4)
+
+
+if __name__ == "__main__":
+    main()

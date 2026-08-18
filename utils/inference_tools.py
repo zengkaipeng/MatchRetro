@@ -88,7 +88,9 @@ def greedy_inference_ualign(
             use_kv_cache=use_kv_cache,
         )
 
-    sm_seq = tokenizer.decode2d(sm_seq.tolist())
+    # decode_seq returns the supplied start token as the first column. It is
+    # decoder context, not part of the predicted reactant SMILES.
+    sm_seq = tokenizer.decode2d(sm_seq[:, 1:].tolist())
     sm_seq = [x.replace(pad_token, '').replace(end_token, '') for x in sm_seq]
     return sm_seq
 
@@ -173,7 +175,9 @@ def greedy_inference_expalign(
             use_kv_cache=use_kv_cache,
         )
 
-    sm_seq = tokenizer.decode2d(sm_seq.tolist())
+    # decode_seq returns the supplied start token as the first column. It is
+    # decoder context, not part of the predicted reactant SMILES.
+    sm_seq = tokenizer.decode2d(sm_seq[:, 1:].tolist())
     sm_seq = [x.replace(pad_token, '').replace(end_token, '') for x in sm_seq]
     if not return_token_pos:
         return sm_seq

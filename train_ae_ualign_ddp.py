@@ -52,7 +52,7 @@ def main_worker(args, tokenizer, model_arch):
         f"[INFO][local_rank={args.local_rank}, gloval_rank={args.rank}] "
         "Starting torchrun worker"
     )
-    show_progress = verbose and (not args.scilence)
+    show_progress = verbose and (not args.silence)
     worker_idx = args.local_rank
     if verbose:
         print(args)
@@ -201,7 +201,7 @@ def main_worker(args, tokenizer, model_arch):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("Graph Edit Exp, Sparse Model DDP")
+    parser = argparse.ArgumentParser("UAlign Stage-I Training DDP")
     parser.add_argument(
         "--train_data_path",
         required=True,
@@ -326,7 +326,7 @@ if __name__ == "__main__":
         help="custom log folder name (defaults to timestamp)",
     )
     parser.add_argument(
-        "--scilence",
+        "--silence",
         action="store_true",
         help="disable tqdm progress bars while keeping epoch/final summaries",
     )

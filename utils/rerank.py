@@ -5,16 +5,8 @@ from rdkit import Chem
 from .chemistry_parse import cano_mol
 
 
-RANK_COMPUTE_LOG_LOGITS = "log_logits"
-RANK_COMPUTE_ENSEMBLE = "ensemble"
-
-
-def get_rank_compute(aug_time):
-    if aug_time <= 0:
-        raise ValueError("aug_time must be positive")
-    if aug_time == 1:
-        return RANK_COMPUTE_LOG_LOGITS
-    return RANK_COMPUTE_ENSEMBLE
+SCORE_TYPE_LOG_PROBABILITY = "log_probability"
+SCORE_TYPE_TTA_RANK = "tta_rank_score"
 
 
 def _canonicalize_smiles(smi):
@@ -46,7 +38,7 @@ def merge_prediction_group(prediction, canonicalize=True):
     return _sort_score_dict(merged_logits)
 
 
-def rerank_log_logits(predictions, canonicalize=True):
+def rerank_probability(predictions, canonicalize=True):
     merged_prob = {}
     for prediction in predictions:
         group_result = merge_prediction_group(
@@ -63,7 +55,7 @@ def rerank_log_logits(predictions, canonicalize=True):
     return _sort_score_dict(merged_logits)
 
 
-def rerank_ensemble(predictions, canonicalize=True, score_alpha=1.0):
+def rerank_tta(predictions, canonicalize=True, score_alpha=1.0):
     if score_alpha <= 0:
         raise ValueError("score_alpha should be > 0 for ensemble ranking")
 
@@ -80,18 +72,30 @@ def rerank_ensemble(predictions, canonicalize=True, score_alpha=1.0):
     return _sort_score_dict(rank_scores)
 
 
+def get_rerank_score_type(aug_time):
+    if aug_time <= 0:
+        raise ValueError("aug_time must be positive")
+    if aug_time == 1:
+        return SCORE_TYPE_LOG_PROBABILITY
+    return SCORE_TYPE_TTA_RANK
+
+
 def rerank_predictions(
     predictions,
-    rank_compute,
+    aug_time,
     canonicalize=True,
     score_alpha=0.1,
 ):
-    if rank_compute == RANK_COMPUTE_LOG_LOGITS:
-        return rerank_log_logits(predictions, canonicalize=canonicalize)
-    if rank_compute == RANK_COMPUTE_ENSEMBLE:
-        return rerank_ensemble(
-            predictions,
-            canonicalize=canonicalize,
-            score_alpha=score_alpha,
+    if len(predictions) != aug_time:
+        raise ValueError(
+            "prediction-group count must equal aug_time: "
+            f"{len(predictions)} vs {aug_time}"
         )
-    raise ValueError(f"Unsupported rank_compute: {rank_compute}")
+    score_type = get_rerank_score_type(aug_time)
+    if score_type == SCORE_TYPE_LOG_PROBABILITY:
+        return rerank_probability(predictions, canonicalize=canonicalize)
+    return rerank_tta(
+        predictions,
+        canonicalize=canonicalize,
+        score_alpha=score_alpha,
+    )

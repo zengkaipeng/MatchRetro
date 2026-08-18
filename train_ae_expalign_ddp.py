@@ -10,7 +10,7 @@ from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from model.expalign import ExpAlign
+from model.matchretro import MatchRetro
 from utils.Dataset import (
     SimpleSeqEvalDataset,
     TransDataset,
@@ -56,7 +56,7 @@ def main_worker(args, tokenizer, model_arch):
         f"[INFO][local_rank={args.local_rank}, gloval_rank={args.rank}] "
         "Starting torchrun worker"
     )
-    show_progress = verbose and (not args.scilence)
+    show_progress = verbose and (not args.silence)
     worker_idx = args.local_rank
     if verbose:
         print(args)
@@ -98,7 +98,7 @@ def main_worker(args, tokenizer, model_arch):
             num_workers=args.num_workers,
         )
 
-        model = ExpAlign(**model_arch).to(device)
+        model = MatchRetro(**model_arch).to(device)
         model.cls_layer.requires_grad_(False)
         model.lg_rep.requires_grad_(False)
         if args.checkpoint != "":
@@ -207,7 +207,7 @@ def main_worker(args, tokenizer, model_arch):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("ExpAlign AE Training DDP")
+    parser = argparse.ArgumentParser("MatchRetro Stage-I Training DDP")
     parser.add_argument(
         "--train_data_path",
         required=True,
@@ -224,7 +224,7 @@ if __name__ == "__main__":
         "--model_arch_path",
         required=True,
         type=str,
-        help="json path containing ExpAlign architecture config",
+        help="json path containing MatchRetro architecture config",
     )
     parser.add_argument("--seed", type=int, default=2025, help="random seed")
     parser.add_argument("--bs", type=int, default=512, help="batch size per process")
@@ -308,7 +308,7 @@ if __name__ == "__main__":
         help="custom log folder name (defaults to timestamp)",
     )
     parser.add_argument(
-        "--scilence",
+        "--silence",
         action="store_true",
         help="disable tqdm progress bars while keeping epoch/final summaries",
     )

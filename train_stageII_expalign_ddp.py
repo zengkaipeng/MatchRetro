@@ -12,7 +12,7 @@ from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from model.expalign import ExpAlign
+from model.matchretro import MatchRetro
 from utils.ema import create_ema_wrapper
 from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
 from utils.data_utils import (
@@ -21,15 +21,24 @@ from utils.data_utils import (
     get_rxn_special_tokens,
     load_rxn_class_labels,
     load_tokenizer_from_json,
-    should_early_stop_by_best_epoch,
 )
 from utils.distributed_utils import (
     cleanup_distributed,
+    DistributedEvalSampler,
     init_distributed_from_env,
     resolve_shared_run_name,
 )
 from utils.tokenlizer import DEFAULT_SP
-from utils.training import eval_expalign_stage2_ddp, train_expalign_stage2_ddp
+from utils.training import (
+    add_greedy_eval_arguments,
+    create_stage2_evaluation_policy,
+    eval_expalign_stage2_ddp,
+    eval_greedy_canonical,
+    load_model_weights,
+    resolve_greedy_eval_arguments,
+    save_model_weights,
+    train_expalign_stage2_ddp,
+)
 
 
 def create_log_model(args, model_type=None, run_name=None):
@@ -59,7 +68,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         f"[INFO][local_rank={args.local_rank}, gloval_rank={args.rank}] "
         "Starting torchrun worker"
     )
-    show_progress = verbose and (not args.scilence)
+    show_progress = verbose and (not args.silence)
     worker_idx = args.local_rank
     if verbose:
         print(args)
@@ -100,8 +109,12 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         )
 
         train_sampler = DistributedSampler(train_set, shuffle=True)
-        val_sampler = DistributedSampler(val_set, shuffle=False)
-        test_sampler = DistributedSampler(test_set, shuffle=False)
+        if args.use_greedy_eval:
+            val_sampler = DistributedEvalSampler(val_set)
+            test_sampler = DistributedEvalSampler(test_set)
+        else:
+            val_sampler = DistributedSampler(val_set, shuffle=False)
+            test_sampler = DistributedSampler(test_set, shuffle=False)
 
         train_loader = DataLoader(
             train_set,
@@ -115,7 +128,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         valid_loader = DataLoader(
             val_set,
             collate_fn=col_fn_retro_expalign,
-            batch_size=args.bs,
+            batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
             shuffle=False,
             pin_memory=True,
             sampler=val_sampler,
@@ -124,14 +137,14 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         test_loader = DataLoader(
             test_set,
             collate_fn=col_fn_retro_expalign,
-            batch_size=args.bs,
+            batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
             shuffle=False,
             pin_memory=True,
             sampler=test_sampler,
             num_workers=args.num_workers,
         )
 
-        model = ExpAlign(**model_arch).to(device)
+        model = MatchRetro(**model_arch).to(device)
         if args.checkpoint != "":
             weight = torch.load(args.checkpoint, map_location=device)
             model.load_state_dict(weight, strict=args.strict_load)
@@ -150,14 +163,17 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
         lr_scher = ExponentialLR(optimizer, args.lrgamma)
 
-        best_overall, best_ep = None, None
-        metric_best_val = {
-            "token_acc": -1.0,
-            "cls_acc": -1.0,
-            "match_acc": -1.0,
-            "overall_acc": -1.0,
-        }
-        metric_best_ep = {k: -1 for k in metric_best_val.keys()}
+        evaluation_policy = create_stage2_evaluation_policy(
+            use_greedy=args.use_greedy_eval,
+            fast_primary_metric="overall_acc",
+            fast_metric_names=(
+                "token_acc", "cls_acc", "match_acc", "overall_acc"
+            ),
+        )
+        metric_best_val, metric_best_ep = (
+            evaluation_policy.new_metric_tracking()
+        )
+        best_selection, best_ep = None, None
 
         log_info = {
             "args": args.__dict__,
@@ -167,6 +183,9 @@ def main_worker(args, tokenizer, model_arch, ema_config):
             "valid_metric": [],
             "test_metric": [],
         }
+        if args.use_greedy_eval:
+            log_info["evaluation_mode"] = "greedy_canonical"
+            log_info["best_test_metric"] = None
 
         if verbose:
             with open(log_dir, "w") as fout:
@@ -199,35 +218,51 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                 if ema_wrapper is not None else nullcontext()
             )
             with ema_ctx:
-                valid_results = eval_expalign_stage2_ddp(
-                    loader=valid_loader,
-                    model=model,
-                    device=device,
-                    tokenizer=tokenizer,
-                    pad_token="<PAD>",
-                    end_token="<END>",
-                    unk_token="<UNK>",
-                    verbose=show_progress,
-                )
-                test_results = eval_expalign_stage2_ddp(
-                    loader=test_loader,
-                    model=model,
-                    device=device,
-                    tokenizer=tokenizer,
-                    pad_token="<PAD>",
-                    end_token="<END>",
-                    unk_token="<UNK>",
-                    verbose=show_progress,
-                )
+                if args.use_greedy_eval:
+                    valid_results = eval_greedy_canonical(
+                        loader=valid_loader,
+                        model=model.module,
+                        model_type="matchretro",
+                        device=device,
+                        tokenizer=tokenizer,
+                        max_len=args.max_len,
+                        verbose=show_progress,
+                    )
+                    test_results = None
+                else:
+                    valid_results = eval_expalign_stage2_ddp(
+                        loader=valid_loader,
+                        model=model,
+                        device=device,
+                        tokenizer=tokenizer,
+                        pad_token="<PAD>",
+                        end_token="<END>",
+                        unk_token="<UNK>",
+                        verbose=show_progress,
+                    )
+                    test_results = eval_expalign_stage2_ddp(
+                        loader=test_loader,
+                        model=model,
+                        device=device,
+                        tokenizer=tokenizer,
+                        pad_token="<PAD>",
+                        end_token="<END>",
+                        unk_token="<UNK>",
+                        verbose=show_progress,
+                    )
 
                 torch_dist.barrier()
                 loss.all_reduct(device)
                 valid_results.all_reduct(device)
-                test_results.all_reduct(device)
+                if test_results is not None:
+                    test_results.all_reduct(device)
 
                 log_info["train_loss"].append(loss.get_all_value_dict())
                 log_info["valid_metric"].append(valid_results.get_all_value_dict())
-                log_info["test_metric"].append(test_results.get_all_value_dict())
+                if test_results is not None:
+                    log_info["test_metric"].append(
+                        test_results.get_all_value_dict()
+                    )
 
                 if ep >= args.warmup:
                     lr_scher.step()
@@ -235,33 +270,59 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                         print("[INFO] last_lr:", lr_scher.get_last_lr())
 
                 valid_metric = log_info["valid_metric"][-1]
-                for k, v in valid_metric.items():
-                    if v > metric_best_val[k]:
-                        metric_best_val[k] = v
-                        metric_best_ep[k] = ep
+                selection = evaluation_policy.selection_key(valid_metric)
+                is_best = best_selection is None or selection > best_selection
+                if is_best:
+                    best_selection, best_ep = selection, ep
 
                 if verbose:
                     print("[TRAIN]", log_info["train_loss"][-1])
                     print("[VALID]", log_info["valid_metric"][-1])
-                    print("[TEST]", log_info["test_metric"][-1])
+                    if test_results is not None:
+                        print("[TEST]", log_info["test_metric"][-1])
                     with open(log_dir, "w") as fout:
                         json.dump(log_info, fout, indent=4)
+                    if is_best:
+                        save_model_weights(model, model_dir)
 
-                    if best_overall is None or \
-                            valid_metric["overall_acc"] > best_overall:
-                        best_overall, best_ep = valid_metric["overall_acc"], ep
-                        torch.save(model.module.state_dict(), model_dir)
+                evaluation_policy.update_metric_tracking(
+                    metric_best_val, metric_best_ep, valid_metric, ep
+                )
 
             if (
                 args.early_stop >= 5
                 and ep + 1 >= max(args.kill_protect, args.early_stop)
             ):
-                if should_early_stop_by_best_epoch(
+                if evaluation_policy.should_early_stop(
                     metric_best_ep, ep, args.early_stop
                 ):
                     break
 
-        if verbose:
+        if best_ep is None:
+            raise RuntimeError("Training completed without a selected checkpoint")
+
+        torch_dist.barrier()
+        if args.use_greedy_eval:
+            load_model_weights(model, model_dir, device)
+            best_test_results = eval_greedy_canonical(
+                loader=test_loader,
+                model=model.module,
+                model_type="matchretro",
+                device=device,
+                tokenizer=tokenizer,
+                max_len=args.max_len,
+                verbose=show_progress,
+            )
+            best_test_results.all_reduct(device)
+            best_test_metric = best_test_results.get_all_value_dict()
+            if verbose:
+                log_info["best_epoch"] = best_ep
+                log_info["best_test_metric"] = best_test_metric
+                with open(log_dir, "w") as fout:
+                    json.dump(log_info, fout, indent=4)
+                print("[BEST EP]", best_ep)
+                print("[BEST TEST]", best_test_metric)
+        elif verbose:
             print("[BEST EP]", best_ep)
             print("[BEST TEST]", log_info["test_metric"][best_ep])
     finally:
@@ -269,7 +330,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("ExpAlign Stage-II Training DDP")
+    parser = argparse.ArgumentParser("MatchRetro Stage-II Training DDP")
     parser.add_argument(
         "--data_path",
         required=True,
@@ -280,7 +341,7 @@ if __name__ == "__main__":
         "--model_arch_path",
         required=True,
         type=str,
-        help="json path containing ExpAlign architecture config",
+        help="json path containing MatchRetro architecture config",
     )
     parser.add_argument("--seed", type=int, default=2025, help="random seed")
     parser.add_argument("--bs", type=int, default=512, help="batch size per process")
@@ -312,7 +373,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--base_log",
-        default="log_expalign",
+        default="log_matchretro",
         type=str,
         help="base directory for logs/checkpoints",
     )
@@ -372,7 +433,7 @@ if __name__ == "__main__":
         help="custom log folder name (defaults to timestamp)",
     )
     parser.add_argument(
-        "--scilence",
+        "--silence",
         action="store_true",
         help="disable tqdm progress bars while keeping epoch/final summaries",
     )
@@ -387,11 +448,13 @@ if __name__ == "__main__":
         default="",
         help="json file containing EMA config",
     )
+    add_greedy_eval_arguments(parser)
     parser.add_argument("--local_rank", "--local-rank", default=-1, type=int)
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
     with open(args.model_arch_path) as fin:
         model_arch = json.load(fin)
+    resolve_greedy_eval_arguments(parser, args, model_arch)
     use_rxn_class = model_arch.get("n_class", None) is not None
     sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
 

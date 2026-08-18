@@ -136,7 +136,7 @@ def test_project_environment(
         repo_root = repo_root.resolve()
         os.chdir(repo_root)
         sys.path.insert(0, str(repo_root))
-        importlib.import_module("model.expalign")
+        importlib.import_module("model.matchretro")
         importlib.import_module("model.ualign")
         if include_rdkit_dependent_imports:
             importlib.import_module("utils.Dataset")

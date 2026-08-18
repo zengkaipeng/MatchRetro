@@ -14,7 +14,7 @@ from utils.tensor_utils import (
 )
 
 
-class ExpAlign(torch.nn.Module):
+class MatchRetro(torch.nn.Module):
     def __init__(
         self,
         model: str,
@@ -29,7 +29,7 @@ class ExpAlign(torch.nn.Module):
         with_local_pe: bool = False,
         max_len: int = 512,
     ):
-        super(ExpAlign, self).__init__()
+        super().__init__()
         self.model = model
         self.dim = dim
         self.word_emb = torch.nn.Embedding(n_words, dim)
@@ -197,7 +197,7 @@ class ExpAlign(torch.nn.Module):
             )
         if tgt.shape[1] < 2:
             raise ValueError(
-                "tgt length must be at least 2 for ExpAlign forward"
+                "tgt length must be at least 2 for MatchRetro forward"
             )
 
         memory, memory_pad = self.encode(G)

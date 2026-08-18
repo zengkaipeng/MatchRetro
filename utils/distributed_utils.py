@@ -3,6 +3,46 @@ import time
 
 import torch
 import torch.distributed as torch_dist
+from torch.utils.data import Sampler
+
+
+class DistributedEvalSampler(Sampler):
+    """Shard evaluation indices across ranks without padding duplicates."""
+
+    def __init__(self, dataset, num_replicas=None, rank=None):
+        if num_replicas is None:
+            if not torch_dist.is_available() or not torch_dist.is_initialized():
+                raise RuntimeError(
+                    "DistributedEvalSampler requires initialized distributed "
+                    "training or an explicit num_replicas"
+                )
+            num_replicas = torch_dist.get_world_size()
+        if rank is None:
+            if not torch_dist.is_available() or not torch_dist.is_initialized():
+                raise RuntimeError(
+                    "DistributedEvalSampler requires initialized distributed "
+                    "training or an explicit rank"
+                )
+            rank = torch_dist.get_rank()
+        if num_replicas <= 0:
+            raise ValueError("num_replicas must be positive")
+        if rank < 0 or rank >= num_replicas:
+            raise ValueError(
+                f"rank must be in [0, {num_replicas - 1}], got {rank}"
+            )
+
+        self.dataset = dataset
+        self.num_replicas = num_replicas
+        self.rank = rank
+
+    def __iter__(self):
+        return iter(range(self.rank, len(self.dataset), self.num_replicas))
+
+    def __len__(self):
+        remaining = len(self.dataset) - self.rank
+        if remaining <= 0:
+            return 0
+        return (remaining + self.num_replicas - 1) // self.num_replicas
 
 
 def init_distributed_from_env(args):
