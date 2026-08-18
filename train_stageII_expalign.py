@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 
 from model.matchretro import MatchRetro
 from utils.ema import create_ema_wrapper
-from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
+from utils.Dataset import RetroDataset2DMatchRetro, col_fn_retro_matchretro
 from utils.data_utils import (
     load_rxn_class_labels,
 )
@@ -17,7 +17,7 @@ from utils.training import (
     add_stage2_arguments,
     create_training_artifact_paths,
     create_model_stage2_evaluation_policy,
-    eval_expalign_stage2,
+    eval_matchretro_stage2,
     eval_greedy_canonical,
     load_ema_configuration,
     load_initial_training_checkpoint,
@@ -27,7 +27,7 @@ from utils.training import (
     resolve_training_device,
     save_model_weights,
     set_training_seed,
-    train_expalign_stage2,
+    train_matchretro_stage2,
 )
 
 if __name__ == "__main__":
@@ -52,21 +52,21 @@ if __name__ == "__main__":
     test_df = read_reaction_split(args.data_path, "test")
     num_class = model_arch.get("n_class", None)
 
-    train_set = RetroDataset2DExpAlign(
+    train_set = RetroDataset2DMatchRetro(
         rxns=train_df["reactants>reagents>production"].tolist(),
         rxn_class=load_rxn_class_labels(
             train_df, context="train split", num_class=num_class
         ) if use_rxn_class else None,
         aug_prob=args.smiles_aug_prob,
     )
-    val_set = RetroDataset2DExpAlign(
+    val_set = RetroDataset2DMatchRetro(
         rxns=val_df["reactants>reagents>production"].tolist(),
         rxn_class=load_rxn_class_labels(
             val_df, context="val split", num_class=num_class
         ) if use_rxn_class else None,
         aug_prob=0,
     )
-    test_set = RetroDataset2DExpAlign(
+    test_set = RetroDataset2DMatchRetro(
         rxns=test_df["reactants>reagents>production"].tolist(),
         rxn_class=load_rxn_class_labels(
             test_df, context="test split", num_class=num_class
@@ -76,21 +76,21 @@ if __name__ == "__main__":
 
     train_loader = DataLoader(
         train_set,
-        collate_fn=col_fn_retro_expalign,
+        collate_fn=col_fn_retro_matchretro,
         batch_size=args.bs,
         shuffle=True,
         num_workers=args.num_worker,
     )
     val_loader = DataLoader(
         val_set,
-        collate_fn=col_fn_retro_expalign,
+        collate_fn=col_fn_retro_matchretro,
         batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
         shuffle=False,
         num_workers=args.num_worker,
     )
     test_loader = DataLoader(
         test_set,
-        collate_fn=col_fn_retro_expalign,
+        collate_fn=col_fn_retro_matchretro,
         batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
         shuffle=False,
         num_workers=args.num_worker,
@@ -141,7 +141,7 @@ if __name__ == "__main__":
 
     for ep in range(args.epoch):
         print(f"[INFO] training at epoch {ep + 1}")
-        loss = train_expalign_stage2(
+        loss = train_matchretro_stage2(
             loader=train_loader,
             model=model,
             optimizer=optimizer,
@@ -173,7 +173,7 @@ if __name__ == "__main__":
                 ).get_all_value_dict()
                 test_metric = None
             else:
-                valid_metric = eval_expalign_stage2(
+                valid_metric = eval_matchretro_stage2(
                     loader=val_loader,
                     model=model,
                     tokenizer=tokenizer,
@@ -182,7 +182,7 @@ if __name__ == "__main__":
                     device=device,
                     unk="<UNK>",
                 )
-                test_metric = eval_expalign_stage2(
+                test_metric = eval_matchretro_stage2(
                     loader=test_loader,
                     model=model,
                     tokenizer=tokenizer,

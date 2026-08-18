@@ -12,7 +12,7 @@ from model.matchretro import MatchRetro
 from utils.Dataset import (
     SimpleSeqEvalDataset,
     TransDataset,
-    col_fn_pretrain_expalign,
+    col_fn_pretrain_matchretro,
 )
 from utils.data_utils import (
     load_moles,
@@ -26,11 +26,11 @@ from utils.distributed_utils import (
 from utils.training import (
     add_stage1_arguments,
     create_training_artifact_paths,
-    eval_expalign_ae_ddp,
+    eval_matchretro_ae_ddp,
     load_initial_training_checkpoint,
     prepare_stage1_runtime,
     set_training_seed,
-    train_expalign_ae_ddp,
+    train_matchretro_ae_ddp,
 )
 
 
@@ -65,7 +65,7 @@ def main_worker(args, tokenizer, model_arch):
 
         train_loader = DataLoader(
             train_set,
-            collate_fn=col_fn_pretrain_expalign,
+            collate_fn=col_fn_pretrain_matchretro,
             batch_size=args.bs,
             shuffle=False,
             pin_memory=True,
@@ -74,7 +74,7 @@ def main_worker(args, tokenizer, model_arch):
         )
         test_loader = DataLoader(
             test_set,
-            collate_fn=col_fn_pretrain_expalign,
+            collate_fn=col_fn_pretrain_matchretro,
             batch_size=args.bs,
             shuffle=False,
             pin_memory=True,
@@ -117,7 +117,7 @@ def main_worker(args, tokenizer, model_arch):
                 print(f"[INFO] training at epoch {ep + 1}")
 
             train_sampler.set_epoch(ep)
-            loss = train_expalign_ae_ddp(
+            loss = train_matchretro_ae_ddp(
                 loader=train_loader,
                 model=model,
                 optimizer=optimizer,
@@ -130,7 +130,7 @@ def main_worker(args, tokenizer, model_arch):
                 weight_match=args.weight_match,
                 grad_accum_steps=args.grad_accum_steps,
             )
-            test_results = eval_expalign_ae_ddp(
+            test_results = eval_matchretro_ae_ddp(
                 loader=test_loader,
                 model=model,
                 tokenizer=tokenizer,

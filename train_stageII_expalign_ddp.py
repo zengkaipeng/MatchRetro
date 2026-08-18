@@ -11,7 +11,7 @@ from torch.utils.data.distributed import DistributedSampler
 
 from model.matchretro import MatchRetro
 from utils.ema import create_ema_wrapper
-from utils.Dataset import RetroDataset2DExpAlign, col_fn_retro_expalign
+from utils.Dataset import RetroDataset2DMatchRetro, col_fn_retro_matchretro
 from utils.data_utils import (
     load_rxn_class_labels,
 )
@@ -25,7 +25,7 @@ from utils.training import (
     add_stage2_arguments,
     create_training_artifact_paths,
     create_model_stage2_evaluation_policy,
-    eval_expalign_stage2_ddp,
+    eval_matchretro_stage2_ddp,
     eval_greedy_canonical,
     load_ema_configuration,
     load_initial_training_checkpoint,
@@ -34,7 +34,7 @@ from utils.training import (
     read_reaction_split,
     save_model_weights,
     set_training_seed,
-    train_expalign_stage2_ddp,
+    train_matchretro_stage2_ddp,
 )
 
 def main_worker(args, tokenizer, model_arch, ema_config):
@@ -61,21 +61,21 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         use_rxn_class = model_arch.get("n_class", None) is not None
         num_class = model_arch.get("n_class", None)
 
-        train_set = RetroDataset2DExpAlign(
+        train_set = RetroDataset2DMatchRetro(
             rxns=train_df["reactants>reagents>production"].tolist(),
             rxn_class=load_rxn_class_labels(
                 train_df, context="train split", num_class=num_class
             ) if use_rxn_class else None,
             aug_prob=args.smiles_aug_prob,
         )
-        val_set = RetroDataset2DExpAlign(
+        val_set = RetroDataset2DMatchRetro(
             rxns=val_df["reactants>reagents>production"].tolist(),
             rxn_class=load_rxn_class_labels(
                 val_df, context="val split", num_class=num_class
             ) if use_rxn_class else None,
             aug_prob=0,
         )
-        test_set = RetroDataset2DExpAlign(
+        test_set = RetroDataset2DMatchRetro(
             rxns=test_df["reactants>reagents>production"].tolist(),
             rxn_class=load_rxn_class_labels(
                 test_df, context="test split", num_class=num_class
@@ -93,7 +93,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
 
         train_loader = DataLoader(
             train_set,
-            collate_fn=col_fn_retro_expalign,
+            collate_fn=col_fn_retro_matchretro,
             batch_size=args.bs,
             shuffle=False,
             pin_memory=True,
@@ -102,7 +102,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         )
         valid_loader = DataLoader(
             val_set,
-            collate_fn=col_fn_retro_expalign,
+            collate_fn=col_fn_retro_matchretro,
             batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
             shuffle=False,
             pin_memory=True,
@@ -111,7 +111,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         )
         test_loader = DataLoader(
             test_set,
-            collate_fn=col_fn_retro_expalign,
+            collate_fn=col_fn_retro_matchretro,
             batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
             shuffle=False,
             pin_memory=True,
@@ -169,7 +169,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                 print(f"[INFO] training at epoch {ep + 1}")
             train_sampler.set_epoch(ep)
 
-            loss = train_expalign_stage2_ddp(
+            loss = train_matchretro_stage2_ddp(
                 loader=train_loader,
                 model=model,
                 optimizer=optimizer,
@@ -201,7 +201,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                     )
                     test_results = None
                 else:
-                    valid_results = eval_expalign_stage2_ddp(
+                    valid_results = eval_matchretro_stage2_ddp(
                         loader=valid_loader,
                         model=model,
                         device=device,
@@ -211,7 +211,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                         unk_token="<UNK>",
                         verbose=show_progress,
                     )
-                    test_results = eval_expalign_stage2_ddp(
+                    test_results = eval_matchretro_stage2_ddp(
                         loader=test_loader,
                         model=model,
                         device=device,

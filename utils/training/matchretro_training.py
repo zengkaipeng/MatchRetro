@@ -10,13 +10,13 @@ from .common import (
 from ..tensor_utils import generate_cat_mask
 
 
-def _build_expalign_ae_inputs(
+def _build_matchretro_ae_inputs(
     graphs, tgt_tokens, atom_syms, tokenizer,
     pad_token, device, non_blocking=False
 ):
     ensure_no_unk_token_batch(
         tgt_tokens, tokenizer, unk_token="<UNK>",
-        context="_build_expalign_ae_inputs"
+        context="_build_matchretro_ae_inputs"
     )
     pad_idx = tokenizer.token2idx[pad_token]
     tgt_idx, token_atom_idx = tokenizer.encode2d(
@@ -136,7 +136,7 @@ def _calc_match_loss(
     )
 
 
-def _build_expalign_stage2_inputs(
+def _build_matchretro_stage2_inputs(
     graphs,
     tgt_tokens,
     atom_syms,
@@ -148,7 +148,7 @@ def _build_expalign_stage2_inputs(
 ):
     ensure_no_unk_token_batch(
         tgt_tokens, tokenizer, unk_token="<UNK>",
-        context="_build_expalign_stage2_inputs"
+        context="_build_matchretro_stage2_inputs"
     )
     pad_idx = tokenizer.token2idx[pad_token]
     tgt_idx, token_atom_idx = tokenizer.encode2d(
@@ -217,7 +217,7 @@ def _calc_stage2_match_loss(
     )
 
 
-def train_expalign_ae(
+def train_matchretro_ae(
     loader, model, optimizer, device, tokenizer, verbose=True,
     warmup=False, pad="<PAD>", unk="<UNK>", weight_match=1.0,
     grad_accum_steps=1
@@ -249,7 +249,7 @@ def train_expalign_ae(
             idx_place_holder,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_ae_inputs(
+        ) = _build_matchretro_ae_inputs(
             graphs, tgt, atom_syms, tokenizer, pad, device=device
         )
 
@@ -300,7 +300,7 @@ def train_expalign_ae(
     }
 
 
-def eval_expalign_ae(
+def eval_matchretro_ae(
     loader, model, device, tokenizer, verbose=True,
     pad="<PAD>", unk="<UNK>", end="<END>"
 ):
@@ -322,7 +322,7 @@ def eval_expalign_ae(
             _,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_ae_inputs(
+        ) = _build_matchretro_ae_inputs(
             graphs, tgt, atom_syms, tokenizer, pad, device=device
         )
 
@@ -359,7 +359,7 @@ def eval_expalign_ae(
     }
 
 
-def train_expalign_stage2(
+def train_matchretro_stage2(
     loader, model, optimizer, device, tokenizer, cls_weight=1.0,
     match_weight=1.0, verbose=True, warmup=False, pad="<PAD>", unk="<UNK>",
     grad_accum_steps=1, ema_wrapper=None
@@ -390,7 +390,7 @@ def train_expalign_stage2(
             graph_atom_idx,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_stage2_inputs(
+        ) = _build_matchretro_stage2_inputs(
             graphs, tgt, atom_syms, reac_am_info, tokenizer, pad, device=device
         )
 
@@ -447,7 +447,7 @@ def train_expalign_stage2(
     }
 
 
-def eval_expalign_stage2(
+def eval_matchretro_stage2(
     loader, model, device, tokenizer, verbose=True,
     pad="<PAD>", unk="<UNK>", end="<END>"
 ):
@@ -467,7 +467,7 @@ def eval_expalign_stage2(
             graph_atom_idx,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_stage2_inputs(
+        ) = _build_matchretro_stage2_inputs(
             graphs, tgt, atom_syms, reac_am_info, tokenizer, pad, device=device
         )
         assert torch.all(tgt_idx != unk_idx).item(), (

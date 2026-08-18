@@ -8,7 +8,7 @@ import torch
 from model.matchretro import MatchRetro
 from model.ualign import UAlign
 
-from .Dataset import col_fn_Inference, col_fn_Inference_expalign
+from .Dataset import col_fn_Inference, col_fn_Inference_matchretro
 from .data_utils import (
     ensure_tokenizer_special_tokens,
     fix_seed,
@@ -163,7 +163,7 @@ def load_inference_runtime(args):
         collate_fn = col_fn_Inference
     else:
         model = MatchRetro(**model_arch).to(device).eval()
-        collate_fn = col_fn_Inference_expalign
+        collate_fn = col_fn_Inference_matchretro
         if tokenizer.token_to_atom is None:
             raise ValueError(
                 "MatchRetro inference requires tokenizer with token_to_atom"

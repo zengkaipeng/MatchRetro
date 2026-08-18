@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 
 from model.matchretro import MatchRetro
 from utils.Dataset import (
-    SimpleSeqEvalDataset, TransDataset, col_fn_pretrain_expalign
+    SimpleSeqEvalDataset, TransDataset, col_fn_pretrain_matchretro
 )
 from utils.data_utils import (
     load_moles,
@@ -17,12 +17,12 @@ from utils.data_utils import (
 from utils.training import (
     add_stage1_arguments,
     create_training_artifact_paths,
-    eval_expalign_ae,
+    eval_matchretro_ae,
     load_initial_training_checkpoint,
     prepare_stage1_runtime,
     resolve_training_device,
     set_training_seed,
-    train_expalign_ae,
+    train_matchretro_ae,
 )
 
 
@@ -58,14 +58,14 @@ if __name__ == "__main__":
 
     train_loader = DataLoader(
         train_set,
-        collate_fn=col_fn_pretrain_expalign,
+        collate_fn=col_fn_pretrain_matchretro,
         batch_size=args.bs,
         shuffle=True,
         num_workers=args.num_worker,
     )
     test_loader = DataLoader(
         test_set,
-        collate_fn=col_fn_pretrain_expalign,
+        collate_fn=col_fn_pretrain_matchretro,
         batch_size=args.bs,
         shuffle=False,
         num_workers=args.num_worker,
@@ -95,7 +95,7 @@ if __name__ == "__main__":
 
     for ep in range(args.epoch):
         print(f"[INFO] training at epoch {ep + 1}")
-        loss = train_expalign_ae(
+        loss = train_matchretro_ae(
             loader=train_loader,
             model=model,
             optimizer=optimizer,
@@ -109,7 +109,7 @@ if __name__ == "__main__":
         )
         log_info["train_loss"].append(loss)
 
-        test_metric = eval_expalign_ae(
+        test_metric = eval_matchretro_ae(
             loader=test_loader,
             model=model,
             tokenizer=tokenizer,

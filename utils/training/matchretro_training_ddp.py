@@ -5,16 +5,16 @@ from .common import (
     MetricCollector, MetricManager, calc_trans_loss, correct_trans_output,
     eval_seq_acc, eval_token_acc, warmup_lr_scheduler
 )
-from .expalign_training import (
-    _build_expalign_ae_inputs,
-    _build_expalign_stage2_inputs,
+from .matchretro_training import (
+    _build_matchretro_ae_inputs,
+    _build_matchretro_stage2_inputs,
     _calc_match_loss,
     _calc_stage2_cls_loss,
     _calc_stage2_match_loss,
 )
 
 
-def train_expalign_ae_ddp(
+def train_matchretro_ae_ddp(
     loader, model, optimizer, device, tokenizer, unk="<UNK>",
     pad_token="<PAD>", warmup=False, verbose=False, weight_match=1.0,
     grad_accum_steps=1
@@ -53,7 +53,7 @@ def train_expalign_ae_ddp(
             idx_place_holder,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_ae_inputs(
+        ) = _build_matchretro_ae_inputs(
             graphs,
             tgt,
             atom_syms,
@@ -109,7 +109,7 @@ def train_expalign_ae_ddp(
     return manager
 
 
-def eval_expalign_ae_ddp(
+def eval_matchretro_ae_ddp(
     model, loader, device, tokenizer, pad_token="<PAD>",
     end_token="<END>", unk_token="<UNK>", verbose=False
 ):
@@ -134,7 +134,7 @@ def eval_expalign_ae_ddp(
             _,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_ae_inputs(
+        ) = _build_matchretro_ae_inputs(
             graphs,
             tgt,
             atom_syms,
@@ -177,7 +177,7 @@ def eval_expalign_ae_ddp(
     return manager
 
 
-def train_expalign_stage2_ddp(
+def train_matchretro_stage2_ddp(
     loader, model, optimizer, device, tokenizer, cls_weight=1.0, verbose=False,
     match_weight=1.0, unk="<UNK>", pad_token="<PAD>", warmup=False,
     grad_accum_steps=1, ema_wrapper=None
@@ -221,7 +221,7 @@ def train_expalign_stage2_ddp(
             graph_atom_idx,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_stage2_inputs(
+        ) = _build_matchretro_stage2_inputs(
             graphs,
             tgt,
             atom_syms,
@@ -281,7 +281,7 @@ def train_expalign_stage2_ddp(
     return manager
 
 
-def eval_expalign_stage2_ddp(
+def eval_matchretro_stage2_ddp(
     model, loader, device, tokenizer, pad_token="<PAD>", end_token="<END>",
     unk_token="<UNK>", verbose=False
 ):
@@ -307,7 +307,7 @@ def eval_expalign_stage2_ddp(
             graph_atom_idx,
             tgt_padding_mask,
             tgt_attn_mask,
-        ) = _build_expalign_stage2_inputs(
+        ) = _build_matchretro_stage2_inputs(
             graphs,
             tgt,
             atom_syms,

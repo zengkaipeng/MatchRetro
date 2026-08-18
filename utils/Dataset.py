@@ -184,7 +184,7 @@ def col_fn_pretrain(data_batch):
     return col_fn_2dgraph(graph_data), reats
 
 
-def col_fn_pretrain_expalign(data_batch):
+def col_fn_pretrain_matchretro(data_batch):
     graph_data = [x[:4] for x in data_batch]
     reats = [x[4] for x in data_batch]
     atom_syms = [
@@ -241,7 +241,7 @@ def col_fn_retro(data_batch):
     return col_fn_2dgraph(graph_data), reats
 
 
-class RetroDataset2DExpAlign(RetroDataset2D):
+class RetroDataset2DMatchRetro(RetroDataset2D):
     def __getitem__(self, index):
         reac, prod = self.rxns[index].split('>>')
         this_prod, this_reac, reac_am_info = \
@@ -260,7 +260,7 @@ class RetroDataset2DExpAlign(RetroDataset2D):
         return graph, sp, acs, rxn, ret, reac_am_idx
 
 
-def col_fn_retro_expalign(data_batch):
+def col_fn_retro_matchretro(data_batch):
     graph_data = [x[:4] for x in data_batch]
     reats = [x[4] for x in data_batch]
     atom_syms = [
@@ -323,7 +323,7 @@ def col_fn_Inference(data_batch):
     return col_fn_2dgraph(graph_data), st, reats
 
 
-def col_fn_Inference_expalign(data_batch):
+def col_fn_Inference_matchretro(data_batch):
     gdata, rcls = [], []
     for x in data_batch:
         gdata.extend(x[0])
