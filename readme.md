@@ -28,7 +28,7 @@ MatchRetro is tested with Linux, Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 
 
 ### Quick setup
 
-Ordinary inference does not call `Chem.MolToSmilesGivenOrder`, so it can use the official RDKit package:
+If you only want to load already-trained checkpoints for inference, select the `official` profile below. It installs the official RDKit package from conda-forge and skips the more complex and time-consuming modified-RDKit C++ compilation:
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -48,7 +48,7 @@ bash scripts/setup_environment.sh \
   --jobs 8
 ```
 
-The training build starts from the official RDKit `Release_2024_09` source and applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip). It is installed into the Conda prefix, so normal downstream commands need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. For a manual inference-only environment, the corresponding official package can be installed directly with `conda install conda-forge::rdkit=2024.09.2`.
+The training build starts from the official RDKit `Release_2024_09` source and applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip). It is installed into the Conda prefix, so normal downstream commands need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. For a manually assembled checkpoint-only inference environment, the corresponding official package can be installed directly with `conda install conda-forge::rdkit=2024.09.2`.
 
 The compiled PyG operators are recommended for both inference and training. Their speed benefit depends on graph size, batch size, and workload; pass `--pyg-extensions never` only for minimal correctness testing or troubleshooting.
 
@@ -125,7 +125,7 @@ Use `python <entrypoint> --help` to inspect the current argument contract. Selec
 
 ## Inference
 
-Inference does not construct aligned training labels and therefore does not require the modified RDKit. The official `conda-forge` RDKit profile is sufficient for ordinary evaluation and prediction.
+When the task is limited to loading already-trained checkpoints for inference, no aligned training labels are constructed. In that case, the `official` profile provides the required RDKit runtime directly from conda-forge and avoids compiling the modified C++ package. Use the `modified` profile for workflows that construct aligned labels or train models.
 
 ### Entry points
 

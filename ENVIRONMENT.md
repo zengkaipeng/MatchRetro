@@ -8,16 +8,16 @@ bash scripts/setup_environment.sh [options]
 
 The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. You can use it as-is or follow the installation outline below when adapting the environment to your own server.
 
-## 1. Choose inference or training
+## 1. Choose checkpoint-only inference or training
 
 The difference is the RDKit package:
 
 | What you want to run | Option | RDKit installation |
 | --- | --- | --- |
-| Inference and ordinary evaluation | `--rdkit-profile official` | Official RDKit 2024.09.2 from conda-forge |
+| Run already-trained checkpoints for inference or evaluation | `--rdkit-profile official` | Official RDKit 2024.09.2 from conda-forge |
 | Training and aligned-label construction | `--rdkit-profile modified` | MatchRetro-modified RDKit built from source |
 
-`Chem.MolToSmilesGivenOrder` is used only when constructing aligned training labels. Inference does not call this API and can therefore use the official RDKit package installed directly from conda-forge.
+`Chem.MolToSmilesGivenOrder` is required when constructing aligned training labels. If you only want to load already-trained checkpoints for inference, select `--rdkit-profile official`. This profile installs the official RDKit package directly from conda-forge and skips the more complex and time-consuming modified-RDKit C++ compilation.
 
 Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended for training and practical inference. The setup checks for a working CUDA device by default.
 
@@ -64,7 +64,7 @@ Repository-local prefix environments such as `-p envs/matchretro-training` are s
 
 ## 3. Recommended commands
 
-### Inference
+### Checkpoint-only inference
 
 ```bash
 bash scripts/setup_environment.sh \
@@ -121,7 +121,7 @@ conda install pyg=2.6.1 -c pyg
 conda install ogb=1.3.6 -c conda-forge
 ```
 
-Official inference then installs:
+The checkpoint-only inference profile then installs:
 
 ```bash
 conda install conda-forge::rdkit=2024.09.2
@@ -205,7 +205,7 @@ You do not need to diagnose a partial archive manually: an incomplete or invalid
 
 The setup script runs verification automatically. You can repeat it after activating the environment.
 
-Official inference profile:
+Official checkpoint-inference profile:
 
 ```bash
 MATCHRETRO_RDKIT_PROFILE=official bash scripts/test_environment.sh

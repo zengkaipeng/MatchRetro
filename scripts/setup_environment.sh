@@ -14,7 +14,9 @@ Options:
   -p, --env-prefix PATH        Path-based environment instead of a name.
   --work-dir PATH              Download/build root (default: REPO/.build).
   --rdkit-source PATH          Reuse an already prepared RDKit source tree.
-  --rdkit-profile PROFILE      modified or official (default: modified).
+  --rdkit-profile PROFILE      official for checkpoint-only inference; modified
+                               for aligned-label construction and training
+                               (default: modified).
   --install-mode conda|intree  RDKit install mode (default: conda).
   --pyg-extensions MODE        never or always (default: always).
   --jobs N                     Parallel RDKit build/test jobs.
