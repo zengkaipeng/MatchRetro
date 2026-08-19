@@ -135,10 +135,10 @@ When the task is limited to loading already-trained checkpoints for inference, n
 
 ### Batch beam-search inference
 
-`inference.beam` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output. `evaluation.directory` evaluates one directory of output shards with canonical-SMILES Top-k accuracy.
+`inference.beam_dataset` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output. `evaluation.directory` evaluates one directory of output shards with canonical-SMILES Top-k accuracy.
 
 ```bash
-python -m inference.beam --help
+python -m inference.beam_dataset --help
 python -m evaluation.directory --help
 ```
 
@@ -147,7 +147,7 @@ Round-trip evaluation is available through `python -m evaluation.round_trip --he
 For example, the USPTO-50K MatchRetro decoding settings without test-time augmentation are:
 
 ```bash
-python -m inference.beam \
+python -m inference.beam_dataset \
   --model_type matchretro \
   --data_path path/to/canonicalized_raw_test.csv \
   --checkpoint path/to/model.pth \
@@ -167,7 +167,7 @@ python -m inference.beam \
 The corresponding 20-view test-time augmentation example changes the output directory, batch size, augmentation count, and rank-decay coefficient:
 
 ```bash
-python -m inference.beam \
+python -m inference.beam_dataset \
   --model_type matchretro \
   --data_path path/to/canonicalized_raw_test.csv \
   --checkpoint path/to/model.pth \
@@ -204,18 +204,18 @@ Use the dataset, tokenizer, model configuration, EMA configuration, and checkpoi
 
 ### Single-product beam-search inference
 
-`inference.single` runs beam search for one product SMILES and prints the ranked prediction object. It supports the same MatchRetro/UAlign model selection, augmentation-dependent reranking, beam controls, and KV cache as the batch entry point. Use `--output_json` to save the result; models whose architecture defines reaction classes also require `--input_class`.
+`inference.beam_single` runs beam search for one product SMILES and prints the ranked prediction object. It supports the same MatchRetro/UAlign model selection, augmentation-dependent reranking, beam controls, and KV cache as the dataset entry point. Use `--output_json` to save the result; models whose architecture defines reaction classes also require `--input_class`.
 
 ```bash
-python -m inference.single --help
+python -m inference.beam_single --help
 ```
 
 ### Optional greedy inference
 
-`inference.greedy` provides batched one-candidate decoding for MatchRetro and UAlign. It is intended for diagnostics, lightweight checks, and workflows that explicitly need greedy decoding; beam search remains the normal released-model evaluation path. MatchRetro does not provide separate greedy prediction-result files in the released data.
+`inference.greedy_dataset` provides batched one-candidate decoding for MatchRetro and UAlign. It is intended for diagnostics, lightweight checks, and workflows that explicitly need greedy decoding; beam search remains the normal released-model evaluation path. MatchRetro does not provide separate greedy prediction-result files in the released data.
 
 ```bash
-python -m inference.greedy --help
+python -m inference.greedy_dataset --help
 ```
 
 Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output has the following structure:
