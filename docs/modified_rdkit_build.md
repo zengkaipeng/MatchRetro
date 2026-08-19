@@ -2,11 +2,11 @@
 
 This guide builds only the MatchRetro-modified RDKit inside an existing Conda environment. Use this path when the full MatchRetro dependency stack is unnecessary, when another pipeline supplies its own packages, or when the target environment intentionally uses different PyTorch, PyG, or Numba versions.
 
-For a complete MatchRetro inference or training environment, use [MatchRetro environment setup](environment_setup.md) instead. Its `modified` profile prepares the build dependencies and invokes the same `scripts/build_rdkit.sh` builder automatically.
+For a complete MatchRetro inference or training environment, use [MatchRetro environment setup](environment_setup.md) instead. Its `modified` profile prepares the build dependencies and invokes the same `scripts/env/build_rdkit.sh` builder automatically.
 
 ## Scope
 
-`scripts/build_rdkit.sh` configures the Python wrappers against the active environment, compiles RDKit, installs it, runs the upstream CTest suite, and performs focused MatchRetro RDKit checks. The supported build profile also enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol. It does not create a Conda environment or install Python, NumPy, PyTorch, PyG, Numba, or the C++ build dependencies.
+`scripts/env/build_rdkit.sh` configures the Python wrappers against the active environment, compiles RDKit, installs it, runs the upstream CTest suite, and performs focused MatchRetro RDKit checks. The supported build profile also enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol. It does not create a Conda environment or install Python, NumPy, PyTorch, PyG, Numba, or the C++ build dependencies.
 
 Numba, PyTorch, and PyG are not RDKit compilation dependencies. They may be selected independently for a downstream pipeline. Python and NumPy are different: the RDKit Python wrappers are compiled against the active environment's Python interpreter and NumPy headers, so rebuild RDKit after moving to an incompatible Python or NumPy ABI.
 
@@ -86,7 +86,7 @@ Activate the environment that should own the compiled RDKit, then run:
 ```bash
 conda activate <your-environment>
 
-bash scripts/build_rdkit.sh \
+bash scripts/env/build_rdkit.sh \
   --source /path/to/rdkit-Release_2024_09 \
   --install-mode conda
 ```
@@ -96,7 +96,7 @@ bash scripts/build_rdkit.sh \
 The alternative `intree` mode is intended for RDKit development:
 
 ```bash
-bash scripts/build_rdkit.sh \
+bash scripts/env/build_rdkit.sh \
   --source /path/to/rdkit-Release_2024_09 \
   --install-mode intree
 ```
@@ -114,7 +114,7 @@ The builder prints these exports with the selected source path when an in-tree b
 
 ## Build script option reference
 
-Run `bash scripts/build_rdkit.sh --help` to view the current command-line interface.
+Run `bash scripts/env/build_rdkit.sh --help` to view the current command-line interface.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -147,7 +147,7 @@ With Ninja, CMake passes this limit to Ninja's own dependency-aware parallel sch
 The MatchRetro profile focuses on Python use and does not enable every optional RDKit component. The standalone builder accepts repeatable `--cmake-arg NAME=VALUE` settings so an experienced user can opt into another component without editing the script. For example:
 
 ```bash
-bash scripts/build_rdkit.sh \
+bash scripts/env/build_rdkit.sh \
   --source /path/to/rdkit-Release_2024_09 \
   --install-mode conda \
   --cmake-arg RDK_BUILD_COMPRESSED_SUPPLIERS=ON \

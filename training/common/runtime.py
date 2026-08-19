@@ -7,10 +7,12 @@ import pandas
 import torch
 
 from utils.data_utils import (
-    ensure_tokenizer_special_tokens,
     fix_seed,
     get_rxn_special_tokens,
+    load_model_architecture,
     load_tokenizer_from_json,
+    validate_model_architecture,
+    validate_tokenizer_compatibility,
 )
 from utils.tokenlizer import DEFAULT_SP
 from .evaluation import resolve_greedy_eval_arguments
@@ -57,17 +59,15 @@ def load_initial_training_checkpoint(model, args, device):
     model.load_state_dict(weight, strict=getattr(args, "strict_load", True))
 
 
-def load_model_architecture(model_arch_path):
-    with open(model_arch_path) as fin:
-        return json.load(fin)
-
-
 def load_training_tokenizer(args, sp_token, *, require_token_to_atom):
     if args.checkpoint != "":
         assert args.token_ckpt != "", "require token_ckpt when checkpoint is given"
         with open(args.token_ckpt, "rb") as fin:
             tokenizer = pickle.load(fin)
-        return ensure_tokenizer_special_tokens(tokenizer, sp_token)
+        validate_tokenizer_compatibility(
+            tokenizer, sp_token, context=args.token_ckpt
+        )
+        return tokenizer
 
     assert args.token_path != "", "file containing all tokens are required"
     return load_tokenizer_from_json(
@@ -78,8 +78,11 @@ def load_training_tokenizer(args, sp_token, *, require_token_to_atom):
 
 
 def prepare_stage1_runtime(args, *, require_token_to_atom):
-    model_arch = load_model_architecture(args.model_arch_path)
-    sp_token = DEFAULT_SP | get_rxn_special_tokens(args.num_class)
+    model_arch = validate_model_architecture(
+        load_model_architecture(args.model_arch_path)
+    )
+    num_class = args.num_class or None
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(num_class)
     tokenizer = load_training_tokenizer(
         args, sp_token, require_token_to_atom=require_token_to_atom
     )
@@ -90,14 +93,18 @@ def prepare_stage1_runtime(args, *, require_token_to_atom):
 
 
 def prepare_stage2_runtime(args, parser, *, require_token_to_atom):
-    model_arch = load_model_architecture(args.model_arch_path)
+    model_arch = validate_model_architecture(
+        load_model_architecture(args.model_arch_path)
+    )
     resolve_greedy_eval_arguments(parser, args, model_arch)
-    sp_token = DEFAULT_SP | get_rxn_special_tokens(model_arch.get("n_class", None))
+    num_class = args.num_class or None
+    sp_token = DEFAULT_SP | get_rxn_special_tokens(num_class)
     tokenizer = load_training_tokenizer(
         args, sp_token, require_token_to_atom=require_token_to_atom
     )
     model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
+    model_arch["n_class"] = num_class
     return tokenizer, model_arch
 
 

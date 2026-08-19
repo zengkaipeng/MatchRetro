@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 if [[ -z "${CONDA_PREFIX:-}" ]] || [[ ! -x "$CONDA_PREFIX/bin/python" ]]; then
   echo "Activate the MatchRetro Conda environment first." >&2

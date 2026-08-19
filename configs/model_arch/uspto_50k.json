@@ -6,7 +6,6 @@
     "n_heads": 8,
     "dropout": 0.1,
     "negative_slope": 0.2,
-    "n_class": null,
     "with_local_pe": true,
     "max_len": 512
 }

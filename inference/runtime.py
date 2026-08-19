@@ -10,9 +10,12 @@ from model.ualign import UAlign
 
 from utils.Dataset import col_fn_Inference, col_fn_Inference_matchretro
 from utils.data_utils import (
-    ensure_tokenizer_special_tokens,
     fix_seed,
     get_rxn_special_tokens,
+    load_model_architecture,
+    parse_num_class,
+    validate_model_architecture,
+    validate_tokenizer_compatibility,
 )
 from utils.tokenlizer import DEFAULT_SP
 from .decoding import beam_search_by_model, greedy_inference_by_model
@@ -54,6 +57,12 @@ def add_model_bundle_arguments(parser):
         type=str,
         required=True,
         help="tokenizer checkpoint path",
+    )
+    parser.add_argument(
+        "--num_class",
+        type=parse_num_class,
+        default=0,
+        help="number of reaction classes; use 0 for class-unknown mode",
     )
 
 
@@ -139,8 +148,13 @@ def load_inference_runtime(args):
     fix_seed(args.seed)
     with open(args.token_ckpt, "rb") as fin:
         tokenizer = pickle.load(fin)
-    with open(args.model_arch_path) as fin:
-        model_arch = dict(json.load(fin))
+    model_arch = dict(
+        validate_model_architecture(
+            load_model_architecture(args.model_arch_path)
+        )
+    )
+    num_class = args.num_class or None
+    model_arch["n_class"] = num_class
 
     architecture_max_len = model_arch.get("max_len")
     if architecture_max_len is not None and args.max_len > int(
@@ -151,11 +165,11 @@ def load_inference_runtime(args):
             f"({architecture_max_len})"
         )
 
-    use_rxn_class = model_arch.get("n_class") is not None
-    special_tokens = DEFAULT_SP | get_rxn_special_tokens(
-        model_arch.get("n_class")
+    use_rxn_class = num_class is not None
+    special_tokens = DEFAULT_SP | get_rxn_special_tokens(num_class)
+    validate_tokenizer_compatibility(
+        tokenizer, special_tokens, context=args.token_ckpt
     )
-    tokenizer = ensure_tokenizer_special_tokens(tokenizer, special_tokens)
     model_arch["n_words"] = tokenizer.get_token_size()
 
     if args.model_type == "ualign":

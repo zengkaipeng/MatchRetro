@@ -1,4 +1,5 @@
 from .evaluation import add_greedy_eval_arguments
+from utils.data_utils import parse_num_class
 
 
 def add_common_training_arguments(parser, *, seed, distributed):
@@ -141,39 +142,17 @@ def add_stage1_arguments(
     add_tokenizer_checkpoint_arguments(parser, strict_load=False)
     parser.add_argument(
         "--num_class",
-        type=int,
-        default=-1,
+        type=parse_num_class,
+        default=0,
         help=(
-            "if > 0, append <RXN>_{0} ... <RXN>_{num_class-1} into the "
-            "Stage-I tokenizer for Stage-II compatibility"
+            "number of reaction classes; use 0 for class-unknown mode. "
+            "Stage I uses this to prepare the tokenizer, while Stage II "
+            "uses it to activate class conditioning"
         ),
     )
     add_scheduler_arguments(parser)
     add_execution_arguments(parser, distributed=distributed)
     return parser
-
-
-def add_ema_arguments(parser):
-    parser.add_argument(
-        "--use_ema",
-        action="store_true",
-        help="evaluate/save with EMA weights during Stage-II training",
-    )
-    parser.add_argument(
-        "--ema_config",
-        type=str,
-        default="",
-        help="json file containing EMA config",
-    )
-
-
-def add_matchretro_stage2_loss_arguments(parser):
-    parser.add_argument(
-        "--cls_weight", type=float, default=1.0, help="weight for cls loss"
-    )
-    parser.add_argument(
-        "--match_weight", type=float, default=1.0, help="weight for match loss"
-    )
 
 
 def add_stage2_arguments(
@@ -193,17 +172,44 @@ def add_stage2_arguments(
     )
     add_common_training_arguments(parser, seed=2025, distributed=distributed)
     parser.add_argument(
+        "--num_class",
+        type=parse_num_class,
+        default=0,
+        help=(
+            "number of reaction classes; use 0 for class-unknown mode. "
+            "Stage I uses this to prepare the tokenizer, while Stage II "
+            "uses it to activate class conditioning"
+        ),
+    )
+    parser.add_argument(
         "--smiles_aug_prob",
         type=float,
         default=1.0,
         help="smiles randomization probability for train split",
     )
     if matchretro:
-        add_matchretro_stage2_loss_arguments(parser)
+        parser.add_argument(
+            "--cls_weight", type=float, default=1.0,
+            help="weight for cls loss",
+        )
+        parser.add_argument(
+            "--match_weight", type=float, default=1.0,
+            help="weight for match loss",
+        )
     add_output_arguments(parser, base_log=base_log)
     add_tokenizer_checkpoint_arguments(parser, strict_load=True)
     add_scheduler_arguments(parser)
     add_execution_arguments(parser, distributed=distributed)
-    add_ema_arguments(parser)
+    parser.add_argument(
+        "--use_ema",
+        action="store_true",
+        help="evaluate/save with EMA weights during Stage-II training",
+    )
+    parser.add_argument(
+        "--ema_config",
+        type=str,
+        default="",
+        help="json file containing EMA config",
+    )
     add_greedy_eval_arguments(parser)
     return parser

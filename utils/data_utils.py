@@ -13,23 +13,56 @@ def should_early_stop_by_best_epoch(best_metric_ep, current_ep, history_len):
     return all(current_ep - x >= history_len for x in best_metric_ep.values())
 
 
+def parse_num_class(num_class):
+    """Parse a non-negative reaction-class count for a command-line option."""
+    num_class = int(num_class)
+    if num_class < 0:
+        raise ValueError("num_class must be non-negative")
+    return num_class
+
+
 def get_rxn_special_tokens(num_class):
     if num_class is None or int(num_class) <= 0:
         return set()
     return {f"<RXN>_{i}" for i in range(int(num_class))}
 
 
-def ensure_tokenizer_special_tokens(tokenizer, sp_token):
-    if sp_token is None:
-        return tokenizer
-    merged_sp = set(tokenizer.sp_tokens or []) | set(sp_token)
-    tokenizer.sp_tokens = sorted(merged_sp)
-    for token in sorted(set(sp_token)):
-        if token not in tokenizer.token2idx:
-            new_idx = len(tokenizer.token2idx)
-            tokenizer.token2idx[token] = new_idx
-            tokenizer.idx2token[new_idx] = token
-    return tokenizer
+def validate_tokenizer_compatibility(tokenizer, sp_token, *, context):
+    required = set(sp_token or ())
+    available = set(tokenizer.token2idx)
+    missing = sorted(required - available)
+    if missing:
+        preview = ", ".join(missing[:5])
+        if len(missing) > 5:
+            preview += ", ..."
+        raise ValueError(
+            f"{context} is incompatible with --num_class: missing tokenizer "
+            f"tokens {preview}. Stage I and Stage II/inference must use the "
+            "same --num_class value."
+        )
+    expected_rxn = {token for token in required if token.startswith("<RXN>_")}
+    actual_rxn = {token for token in available if token.startswith("<RXN>_")}
+    if actual_rxn != expected_rxn:
+        raise ValueError(
+            f"{context} is incompatible with --num_class: tokenizer contains "
+            f"{len(actual_rxn)} reaction-class tokens but {len(expected_rxn)} "
+            "are expected. Stage I and Stage II/inference must use the same "
+            "--num_class value."
+        )
+
+
+def validate_model_architecture(model_arch):
+    if "n_class" in model_arch:
+        raise ValueError(
+            "model architecture JSON must not define n_class; pass "
+            "--num_class to select class conditioning"
+        )
+    return model_arch
+
+
+def load_model_architecture(model_arch_path):
+    with open(model_arch_path) as fin:
+        return validate_model_architecture(json.load(fin))
 
 
 def fix_seed(seed):

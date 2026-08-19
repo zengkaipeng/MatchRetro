@@ -3,10 +3,10 @@
 MatchRetro runs on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The repository provides one setup script for both inference and training:
 
 ```bash
-bash scripts/setup_environment.sh [options]
+bash scripts/env/setup_environment.sh [options]
 ```
 
-The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. You can use it as-is or follow the installation outline below when adapting the environment to your own server. To compile only the MatchRetro-modified RDKit inside an existing environment, use the separate [modified RDKit build guide](modified_rdkit_build.md).
+The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. Environment-only entry points are grouped under `scripts/env/`, while model workflow examples are grouped under `scripts/examples/`. You can use the setup script as-is or follow the installation outline below when adapting the environment to your own server. To compile only the MatchRetro-modified RDKit inside an existing environment, use the separate [modified RDKit build guide](modified_rdkit_build.md).
 
 ## 1. Choose checkpoint-only inference or training
 
@@ -26,7 +26,7 @@ Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended f
 The following full example creates or reuses a named training environment, installs the modified RDKit into that environment, installs the recommended PyG extensions, and uses eight parallel workers for the RDKit build and tests:
 
 ```bash
-bash scripts/setup_environment.sh \
+bash scripts/env/setup_environment.sh \
   --env-name matchretro-training \
   --rdkit-profile modified \
   --install-mode conda \
@@ -37,7 +37,7 @@ bash scripts/setup_environment.sh \
 For checkpoint-only inference, select the official RDKit profile instead. No source compilation is performed, so `--install-mode` and `--jobs` do not affect this profile:
 
 ```bash
-bash scripts/setup_environment.sh \
+bash scripts/env/setup_environment.sh \
   --env-name matchretro-inference \
   --rdkit-profile official \
   --pyg-extensions always
@@ -54,7 +54,7 @@ If the selected environment already exists, the script reuses it and verifies it
 
 ## Setup script option reference
 
-Run `bash scripts/setup_environment.sh --help` for the command-line summary. The table below is the detailed reference. Environment names, paths, and job counts are user-selected values; those shown in this guide are examples rather than fixed requirements.
+Run `bash scripts/env/setup_environment.sh --help` for the command-line summary. The table below is the detailed reference. Environment names, paths, and job counts are user-selected values; those shown in this guide are examples rather than fixed requirements.
 
 | Option | Accepted value | Default | Applies to | Behavior |
 | --- | --- | --- | --- | --- |
@@ -150,7 +150,7 @@ Use `--pyg-extensions never` only when you deliberately want a minimal correctne
 
 ## Modified RDKit within the full setup
 
-The `modified` profile downloads the official RDKit `Release_2024_09` source, verifies and applies the bundled MatchRetro overlay, invokes `scripts/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Its supported source-build profile enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol in addition to the normal RDKit Python wrappers and `MolToSmilesGivenOrder`. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
+The `modified` profile downloads the official RDKit `Release_2024_09` source, verifies and applies the bundled MatchRetro overlay, invokes `scripts/env/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Its supported source-build profile enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol in addition to the normal RDKit Python wrappers and `MolToSmilesGivenOrder`. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
 
 If the target server cannot download the RDKit source, prepare it on another machine:
 
@@ -159,7 +159,7 @@ If the target server cannot download the RDKit source, prepare it on another mac
 3. Pass it to the setup script:
 
    ```bash
-   bash scripts/setup_environment.sh \
+   bash scripts/env/setup_environment.sh \
      -p /data/conda-envs/matchretro-training \
      --rdkit-profile modified \
      --rdkit-source /data/src/rdkit-Release_2024_09
@@ -174,13 +174,13 @@ The setup script runs verification automatically. You can repeat it after activa
 Official checkpoint-inference profile:
 
 ```bash
-MATCHRETRO_RDKIT_PROFILE=official bash scripts/test_environment.sh
+MATCHRETRO_RDKIT_PROFILE=official bash scripts/env/test_environment.sh
 ```
 
 Modified training profile:
 
 ```bash
-MATCHRETRO_RDKIT_PROFILE=modified bash scripts/test_environment.sh
+MATCHRETRO_RDKIT_PROFILE=modified bash scripts/env/test_environment.sh
 ```
 
 The verifier checks dependency versions, the selected RDKit profile, CUDA, MatchRetro/UAlign imports, and a model-layer forward pass. The modified build additionally runs RDKit's CTest suite and the focused tests for `MolToSmilesGivenOrder`.

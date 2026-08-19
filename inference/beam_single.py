@@ -30,7 +30,7 @@ def build_parser():
         "--input_class",
         type=int,
         default=-1,
-        help="reaction class id when model arch uses n_class",
+        help="reaction class id when --num_class is greater than 0",
     )
     add_generation_arguments(parser, num_workers_default=0)
     add_beam_arguments(parser)

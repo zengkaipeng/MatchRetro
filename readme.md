@@ -11,14 +11,14 @@ Both implementations provide Stage-I graph-to-SMILES training, Stage-II retrosyn
 
 ## Published Data
 
-Datasets and model assets are identified by a shared variant name so that the dataset, tokenizer, model configuration, EMA configuration, and checkpoint can be matched unambiguously. The first public configuration identifier is `uspto_50k_wocls`, the USPTO-50K variant without reaction-class embeddings:
+Datasets and model assets are identified by explicit variant names so that the dataset, tokenizer, architecture, EMA schedule, and checkpoint can be matched unambiguously. USPTO-50K class-known and class-unknown runs share the same architecture and EMA files:
 
 ```text
-configs/model_arch/uspto_50k_wocls.json
-configs/ema/uspto_50k_wocls.json
+configs/model_arch/uspto_50k.json
+configs/ema/uspto_50k.json
 ```
 
-As dataset, tokenizer, checkpoint, and additional configuration bundles are added, this section will link each matched bundle and its usage command. Do not combine files from different variant names unless the corresponding manifest says that they are compatible.
+Use `--num_class 0` for the `uspto_50k_class_unknown` variant and `--num_class 11` for the `uspto_50k_class_known` variant. Stage I uses this value to construct a Stage-II-compatible tokenizer while keeping class embeddings disabled; Stage II and inference use the same value to activate class conditioning. As dataset, tokenizer, checkpoint, and additional configuration bundles are added, this section will link each matched bundle and its usage command. Do not combine files from different variants unless the corresponding manifest says that they are compatible.
 
 ## Environment Setup
 
@@ -29,7 +29,7 @@ MatchRetro was trained on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and 
 Training and aligned-label construction call `Chem.MolToSmilesGivenOrder` and therefore use the MatchRetro-modified RDKit. The following command shows the complete recommended training setup, including the installation location, RDKit installation mode, PyG acceleration packages, and RDKit build parallelism:
 
 ```bash
-bash scripts/setup_environment.sh \
+bash scripts/env/setup_environment.sh \
   --env-name matchretro-training \
   --rdkit-profile modified \
   --install-mode conda \
@@ -40,7 +40,7 @@ bash scripts/setup_environment.sh \
 If you only want to load already-trained checkpoints for inference, use the `official` profile. It installs official RDKit 2024.09.2 directly from conda-forge and skips the modified-RDKit C++ compilation:
 
 ```bash
-bash scripts/setup_environment.sh \
+bash scripts/env/setup_environment.sh \
   --env-name matchretro-inference \
   --rdkit-profile official \
   --pyg-extensions always
@@ -48,7 +48,7 @@ bash scripts/setup_environment.sh \
 
 The examples use named environments. Replace `--env-name NAME` with `--env-prefix /path/to/environment` when the environment should live on a particular disk; the names and paths are user-selected examples. The two environment selectors are mutually exclusive. Repository-local prefixes under `envs/` are supported, and that directory is ignored so environments are not accidentally committed.
 
-The modified build starts from the official RDKit `Release_2024_09` source, applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip), and installs into the selected Conda environment. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. The compiled PyG operators are recommended for both inference and training, although their speed benefit depends on graph size, batch size, and workload.
+The environment entry points live under `scripts/env/`, while end-to-end workflow examples live under `scripts/examples/`. The modified build starts from the official RDKit `Release_2024_09` source, applies [`rdkit_modified_code.zip`](rdkit_modified_code.zip), and installs into the selected Conda environment. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. The compiled PyG operators are recommended for both inference and training, although their speed benefit depends on graph size, batch size, and workload.
 
 These commands show the recommended configurations. For every setup option, including named versus prefix environments, modified-RDKit installation modes, working and source directories, PyG extensions, parallel jobs, and CPU-only verification, see [Environment setup](docs/environment_setup.md). That guide also documents the package order, verification, and troubleshooting paths.
 
@@ -59,13 +59,13 @@ To compile only the modified RDKit inside an existing Conda environment or anoth
 After activating an environment, run the verifier for the selected RDKit profile:
 
 ```bash
-MATCHRETRO_RDKIT_PROFILE=official bash scripts/test_environment.sh
+MATCHRETRO_RDKIT_PROFILE=official bash scripts/env/test_environment.sh
 ```
 
 or:
 
 ```bash
-MATCHRETRO_RDKIT_PROFILE=modified bash scripts/test_environment.sh
+MATCHRETRO_RDKIT_PROFILE=modified bash scripts/env/test_environment.sh
 ```
 
 The verifier checks dependency versions, the selected RDKit profile, CUDA availability, MatchRetro/UAlign imports, and a model-layer forward pass. The modified build additionally runs RDKit's CTest suite and focused traversal/chemical-equivalence tests for `MolToSmilesGivenOrder`. Set `MATCHRETRO_ALLOW_CPU=1` only for an intentional CPU-only check.
@@ -98,6 +98,14 @@ python -m training.matchretro.stage1 --help
 python -m training.matchretro.stage2 --help
 ```
 
+The complete single-node USPTO-50K example runs Stage I and Stage II with one shared seed. It defaults to the class-unknown variant:
+
+```bash
+bash scripts/examples/uspto_50k/train.sh
+```
+
+Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. Set `NPROC_PER_NODE`, `DATA_ROOT`, `PROCESSED_ROOT`, `MODEL_ARCH_PATH`, and the other variables documented in [Training](docs/training.md) to adapt the example to your files or GPU count.
+
 ### UAlign
 
 ```bash
@@ -105,7 +113,7 @@ python -m training.ualign.stage1 --help
 python -m training.ualign.stage2 --help
 ```
 
-For distributed training, use the corresponding `stage1_ddp` or `stage2_ddp` module with `torchrun --module`. For example:
+For a custom distributed run, use the corresponding `stage1_ddp` or `stage2_ddp` module with `torchrun --module`. For example:
 
 ```bash
 torchrun \
@@ -115,7 +123,7 @@ torchrun \
   <other required arguments>
 ```
 
-Select the dataset, tokenizer, model architecture, EMA configuration, and checkpoints from one matching published-data variant; the corresponding entries will be linked in [Published Data](#published-data) as they are added.
+Select the dataset, tokenizer, architecture, EMA schedule, and checkpoints from one matching published-data variant. The [Training guide](docs/training.md) explains the public 50K workflow and how the paper relates to the larger USPTO-MIT and USPTO-FULL experiments.
 
 ### Stage-II evaluation
 
@@ -144,46 +152,13 @@ python -m evaluation.directory --help
 
 Round-trip evaluation is available through `python -m evaluation.round_trip --help`.
 
-For example, the USPTO-50K MatchRetro decoding settings without test-time augmentation are:
+The complete USPTO-50K example runs canonical and 20-view test-time-augmentation inference for one checkpoint:
 
 ```bash
-python -m inference.beam_dataset \
-  --model_type matchretro \
-  --data_path path/to/canonicalized_raw_test.csv \
-  --checkpoint path/to/model.pth \
-  --model_arch_path configs/model_arch/uspto_50k_wocls.json \
-  --token_ckpt path/to/token.pkl \
-  --output_dir results/uspto_50k_wocls/beam_aug1 \
-  --device 0 \
-  --bs 128 \
-  --num_workers 4 \
-  --max_len 500 \
-  --beam_size 20 \
-  --beam_token 10 \
-  --beam_match 3 \
-  --aug_time 1
+bash scripts/examples/uspto_50k/inference.sh
 ```
 
-The corresponding 20-view test-time augmentation example changes the output directory, batch size, augmentation count, and rank-decay coefficient:
-
-```bash
-python -m inference.beam_dataset \
-  --model_type matchretro \
-  --data_path path/to/canonicalized_raw_test.csv \
-  --checkpoint path/to/model.pth \
-  --model_arch_path configs/model_arch/uspto_50k_wocls.json \
-  --token_ckpt path/to/token.pkl \
-  --output_dir results/uspto_50k_wocls/beam_aug20 \
-  --device 0 \
-  --bs 4 \
-  --num_workers 4 \
-  --max_len 500 \
-  --beam_size 20 \
-  --beam_token 10 \
-  --beam_match 3 \
-  --aug_time 20 \
-  --score_alpha 0.1
-```
+Use the same `NUM_CLASS` value used for training. Set `CHECKPOINT`, `TOKEN_CKPT`, `DATA_ROOT`, `DEVICE`, and the other variables documented in [Training](docs/training.md) when using a different bundle or machine.
 
 Replace the data, checkpoint, and tokenizer paths with files from one matching published bundle. To run the reproduced baseline, use `--model_type ualign` with its matching model architecture, tokenizer, and checkpoint; MatchRetro-specific `--beam_token` and `--beam_match` settings are then ignored.
 
