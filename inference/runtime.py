@@ -14,7 +14,6 @@ from utils.data_utils import (
     get_rxn_special_tokens,
     load_model_architecture,
     parse_num_class,
-    validate_model_architecture,
     validate_tokenizer_compatibility,
 )
 from utils.tokenlizer import DEFAULT_SP
@@ -148,11 +147,7 @@ def load_inference_runtime(args):
     fix_seed(args.seed)
     with open(args.token_ckpt, "rb") as fin:
         tokenizer = pickle.load(fin)
-    model_arch = dict(
-        validate_model_architecture(
-            load_model_architecture(args.model_arch_path)
-        )
-    )
+    model_arch = load_model_architecture(args.model_arch_path)
     num_class = args.num_class or None
     model_arch["n_class"] = num_class
 

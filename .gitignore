@@ -15,5 +15,6 @@ analysis/
 tests/
 .build/
 envs/
+rdkit_modified/
 README_working_log.md
 ENVIRONMENT_agent.md

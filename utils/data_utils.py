@@ -22,9 +22,9 @@ def parse_num_class(num_class):
 
 
 def get_rxn_special_tokens(num_class):
-    if num_class is None or int(num_class) <= 0:
+    if num_class is None or num_class <= 0:
         return set()
-    return {f"<RXN>_{i}" for i in range(int(num_class))}
+    return {f"<RXN>_{i}" for i in range(num_class)}
 
 
 def validate_tokenizer_compatibility(tokenizer, sp_token, *, context):
@@ -57,12 +57,13 @@ def validate_model_architecture(model_arch):
             "model architecture JSON must not define n_class; pass "
             "--num_class to select class conditioning"
         )
-    return model_arch
 
 
 def load_model_architecture(model_arch_path):
     with open(model_arch_path) as fin:
-        return validate_model_architecture(json.load(fin))
+        model_arch = json.load(fin)
+    validate_model_architecture(model_arch)
+    return model_arch
 
 
 def fix_seed(seed):
@@ -127,7 +128,7 @@ def load_rxn_class_labels(df, context="dataset", num_class=None):
     rxn_class = df["class"].astype(int)
     bad_mask = rxn_class < 0
     if num_class is not None:
-        bad_mask |= rxn_class >= int(num_class)
+        bad_mask |= rxn_class >= num_class
     if bad_mask.any():
         bad_values = sorted(set(rxn_class[bad_mask].tolist()))
         if num_class is None:
@@ -135,7 +136,7 @@ def load_rxn_class_labels(df, context="dataset", num_class=None):
                 f"{context} contains invalid reaction class ids: {bad_values}"
             )
         raise ValueError(
-            f"{context} contains reaction class ids outside [0, {int(num_class) - 1}]: "
+            f"{context} contains reaction class ids outside [0, {num_class - 1}]: "
             f"{bad_values}"
         )
     return rxn_class.tolist()

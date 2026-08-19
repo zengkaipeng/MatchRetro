@@ -65,7 +65,7 @@ The builder does not accept a silent feature downgrade. It checks the configured
 
 ## Prepare the source tree
 
-Start from the official RDKit [`Release_2024_09` source archive](https://github.com/rdkit/rdkit/archive/refs/tags/Release_2024_09.zip) and apply the repository's [`rdkit_modified_code.zip`](../rdkit_modified_code.zip) overlay. RDKit's upstream [build-from-source documentation](https://github.com/rdkit/rdkit/blob/master/Docs/Book/Install.md) provides additional platform background. Paths below are examples and should be replaced with paths suitable for your system.
+Start from the official RDKit [`Release_2024_09` source archive](https://github.com/rdkit/rdkit/archive/refs/tags/Release_2024_09.zip) and apply the repository's [`rdkit_modified_code.zip`](../rdkit_modified_code.zip) overlay. This ZIP is the canonical tracked overlay; the repository does not keep a second extracted copy. RDKit's upstream [build-from-source documentation](https://github.com/rdkit/rdkit/blob/master/Docs/Book/Install.md) provides additional platform background. Paths below are examples and should be replaced with paths suitable for your system.
 
 One extraction method that needs no system `unzip` command is:
 

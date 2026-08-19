@@ -11,7 +11,6 @@ from utils.data_utils import (
     get_rxn_special_tokens,
     load_model_architecture,
     load_tokenizer_from_json,
-    validate_model_architecture,
     validate_tokenizer_compatibility,
 )
 from utils.tokenlizer import DEFAULT_SP
@@ -56,7 +55,48 @@ def load_initial_training_checkpoint(model, args, device):
     if args.checkpoint == "":
         return
     weight = torch.load(args.checkpoint, map_location=device)
-    model.load_state_dict(weight, strict=getattr(args, "strict_load", True))
+    strict_load = getattr(args, "strict_load", True)
+    model_state = model.state_dict()
+    missing = set(model_state) - set(weight)
+    unexpected = set(weight) - set(model_state)
+
+    allowed_missing = set()
+    if not strict_load:
+        for module_name, module in model.named_modules():
+            if hasattr(module, "rxn_class_emb"):
+                allowed_missing.update({
+                    f"{module_name}.rxn_class_emb.weight",
+                    f"{module_name}.lin.weight",
+                    f"{module_name}.lin.bias",
+                })
+
+    if unexpected:
+        raise RuntimeError(
+            "Checkpoint contains unexpected model keys: "
+            + ", ".join(sorted(unexpected))
+        )
+    if missing - allowed_missing:
+        raise RuntimeError(
+            "Checkpoint is missing model keys: "
+            + ", ".join(sorted(missing - allowed_missing))
+        )
+    mismatched_shapes = [
+        key for key in set(model_state) & set(weight)
+        if model_state[key].shape != weight[key].shape
+    ]
+    if mismatched_shapes:
+        raise RuntimeError(
+            "Checkpoint has incompatible tensor shapes for: "
+            + ", ".join(sorted(mismatched_shapes))
+        )
+    if missing:
+        print(
+            "[INFO] Initializing class-conditioning parameters that are "
+            "absent from the Stage-I checkpoint: "
+            + ", ".join(sorted(missing))
+        )
+
+    return model.load_state_dict(weight, strict=strict_load)
 
 
 def load_training_tokenizer(args, sp_token, *, require_token_to_atom):
@@ -78,31 +118,25 @@ def load_training_tokenizer(args, sp_token, *, require_token_to_atom):
 
 
 def prepare_stage1_runtime(args, *, require_token_to_atom):
-    model_arch = validate_model_architecture(
-        load_model_architecture(args.model_arch_path)
-    )
+    model_arch = load_model_architecture(args.model_arch_path)
     num_class = args.num_class or None
     sp_token = DEFAULT_SP | get_rxn_special_tokens(num_class)
     tokenizer = load_training_tokenizer(
         args, sp_token, require_token_to_atom=require_token_to_atom
     )
-    model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
     model_arch["n_class"] = None
     return tokenizer, model_arch
 
 
 def prepare_stage2_runtime(args, parser, *, require_token_to_atom):
-    model_arch = validate_model_architecture(
-        load_model_architecture(args.model_arch_path)
-    )
+    model_arch = load_model_architecture(args.model_arch_path)
     resolve_greedy_eval_arguments(parser, args, model_arch)
     num_class = args.num_class or None
     sp_token = DEFAULT_SP | get_rxn_special_tokens(num_class)
     tokenizer = load_training_tokenizer(
         args, sp_token, require_token_to_atom=require_token_to_atom
     )
-    model_arch = dict(model_arch)
     model_arch["n_words"] = tokenizer.get_token_size()
     model_arch["n_class"] = num_class
     return tokenizer, model_arch

@@ -103,17 +103,46 @@ class EMAWrapper:
     def from_state_dict(
         self, state_dict: Dict[str, torch.Tensor], step: int
     ) -> None:
+        incoming_names = set(state_dict)
+        required_names = self.required_para_names | self.required_buffer_names
+        unknown_names = incoming_names - required_names
+        missing_names = required_names - incoming_names
+        expected_shapes = {
+            name: value.shape
+            for name, value in self.param_items + self.buffer_items
+        }
+        mismatched_shapes = {
+            name for name in incoming_names & required_names
+            if state_dict[name].shape != expected_shapes[name]
+        }
+        if unknown_names or mismatched_shapes or (state_dict and missing_names):
+            details = []
+            if unknown_names:
+                details.append(
+                    "unexpected keys: " + ", ".join(sorted(unknown_names))
+                )
+            if missing_names:
+                details.append(
+                    "missing keys: " + ", ".join(sorted(missing_names))
+                )
+            if mismatched_shapes:
+                details.append(
+                    "incompatible tensor shapes: "
+                    + ", ".join(sorted(mismatched_shapes))
+                )
+            raise ValueError(
+                "EMA state is incompatible with the current model ("
+                + "; ".join(details)
+                + ")"
+            )
+
+        self.shadow_params = {}
+        self.shadow_buffers = {}
         for k, v in state_dict.items():
             if k in self.required_para_names:
-                if k not in self.shadow_params:
-                    self.shadow_params[k] = v.clone()
-                else:
-                    self.shadow_params[k].copy_(v)
+                self.shadow_params[k] = v.clone()
             if k in self.required_buffer_names:
-                if k not in self.shadow_buffers:
-                    self.shadow_buffers[k] = v.clone()
-                else:
-                    self.shadow_buffers[k].copy_(v)
+                self.shadow_buffers[k] = v.clone()
         self.update_counts = step
 
     @torch.no_grad()

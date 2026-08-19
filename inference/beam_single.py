@@ -61,11 +61,11 @@ def main():
         )
     if (
         runtime.use_rxn_class
-        and args.input_class >= int(runtime.model_arch["n_class"])
+        and args.input_class >= runtime.model_arch["n_class"]
     ):
         parser.error(
             "--input_class must be in "
-            f"[0, {int(runtime.model_arch['n_class']) - 1}]"
+            f"[0, {runtime.model_arch['n_class'] - 1}]"
         )
 
     rxn_class = args.input_class if runtime.use_rxn_class else None
