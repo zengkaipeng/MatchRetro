@@ -3,11 +3,11 @@ import torch
 from torch.nn.functional import nll_loss
 from tqdm import tqdm
 
-from .common import (
+from training.common.ops import (
     calc_trans_loss, correct_trans_output, eval_seq_acc,
     eval_token_acc, warmup_lr_scheduler, ensure_no_unk_token_batch
 )
-from ..tensor_utils import generate_cat_mask
+from utils.tensor_utils import generate_cat_mask
 
 
 def _build_matchretro_ae_inputs(

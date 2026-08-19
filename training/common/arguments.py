@@ -1,4 +1,4 @@
-from .stage2_evaluation import add_greedy_eval_arguments
+from .evaluation import add_greedy_eval_arguments
 
 
 def add_common_training_arguments(parser, *, seed, distributed):

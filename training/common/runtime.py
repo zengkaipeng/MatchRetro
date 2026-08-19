@@ -6,14 +6,14 @@ import time
 import pandas
 import torch
 
-from ..data_utils import (
+from utils.data_utils import (
     ensure_tokenizer_special_tokens,
     fix_seed,
     get_rxn_special_tokens,
     load_tokenizer_from_json,
 )
-from ..tokenlizer import DEFAULT_SP
-from .stage2_evaluation import resolve_greedy_eval_arguments
+from utils.tokenlizer import DEFAULT_SP
+from .evaluation import resolve_greedy_eval_arguments
 
 
 def create_training_artifact_paths(

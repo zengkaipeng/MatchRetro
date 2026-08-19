@@ -7,17 +7,16 @@ import torch
 from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 
-from model.ualign import UAlign
+from model.matchretro import MatchRetro
 from utils.ema import create_ema_wrapper
-from utils.Dataset import RetroDataset2D, col_fn_retro
+from utils.Dataset import RetroDataset2DMatchRetro, col_fn_retro_matchretro
 from utils.data_utils import (
     load_rxn_class_labels,
 )
-from utils.training import (
+from training.common import (
     add_stage2_arguments,
     create_training_artifact_paths,
     create_model_stage2_evaluation_policy,
-    eval_g2s,
     eval_greedy_canonical,
     load_ema_configuration,
     load_initial_training_checkpoint,
@@ -27,23 +26,23 @@ from utils.training import (
     resolve_training_device,
     save_model_weights,
     set_training_seed,
-    train_g2s,
 )
+from .loops import eval_matchretro_stage2, train_matchretro_stage2
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("UAlign Stage-II Training")
+    parser = argparse.ArgumentParser("MatchRetro Stage-II Training")
     add_stage2_arguments(
         parser,
-        model_name="UAlign",
-        base_log="log_ualign",
+        model_name="MatchRetro",
+        base_log="log_matchretro",
         distributed=False,
-        matchretro=False,
+        matchretro=True,
     )
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
 
     tokenizer, model_arch = prepare_stage2_runtime(
-        args, parser, require_token_to_atom=False
+        args, parser, require_token_to_atom=True
     )
     print(args)
     use_rxn_class = model_arch.get("n_class", None) is not None
@@ -52,21 +51,21 @@ if __name__ == "__main__":
     test_df = read_reaction_split(args.data_path, "test")
     num_class = model_arch.get("n_class", None)
 
-    train_set = RetroDataset2D(
+    train_set = RetroDataset2DMatchRetro(
         rxns=train_df["reactants>reagents>production"].tolist(),
         rxn_class=load_rxn_class_labels(
             train_df, context="train split", num_class=num_class
         ) if use_rxn_class else None,
         aug_prob=args.smiles_aug_prob,
     )
-    val_set = RetroDataset2D(
+    val_set = RetroDataset2DMatchRetro(
         rxns=val_df["reactants>reagents>production"].tolist(),
         rxn_class=load_rxn_class_labels(
             val_df, context="val split", num_class=num_class
         ) if use_rxn_class else None,
         aug_prob=0,
     )
-    test_set = RetroDataset2D(
+    test_set = RetroDataset2DMatchRetro(
         rxns=test_df["reactants>reagents>production"].tolist(),
         rxn_class=load_rxn_class_labels(
             test_df, context="test split", num_class=num_class
@@ -76,21 +75,21 @@ if __name__ == "__main__":
 
     train_loader = DataLoader(
         train_set,
-        collate_fn=col_fn_retro,
+        collate_fn=col_fn_retro_matchretro,
         batch_size=args.bs,
         shuffle=True,
         num_workers=args.num_worker,
     )
     val_loader = DataLoader(
         val_set,
-        collate_fn=col_fn_retro,
+        collate_fn=col_fn_retro_matchretro,
         batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
         shuffle=False,
         num_workers=args.num_worker,
     )
     test_loader = DataLoader(
         test_set,
-        collate_fn=col_fn_retro,
+        collate_fn=col_fn_retro_matchretro,
         batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
         shuffle=False,
         num_workers=args.num_worker,
@@ -98,8 +97,7 @@ if __name__ == "__main__":
 
     device = resolve_training_device(args.device)
     set_training_seed(args.seed)
-
-    model = UAlign(**model_arch).to(device)
+    model = MatchRetro(**model_arch).to(device)
     load_initial_training_checkpoint(model, args, device)
 
     ema_config = load_ema_configuration(args)
@@ -109,8 +107,9 @@ if __name__ == "__main__":
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     lr_scher = ExponentialLR(optimizer, args.lrgamma)
+
     evaluation_policy = create_model_stage2_evaluation_policy(
-        "ualign",
+        "matchretro",
         use_greedy=args.use_greedy_eval,
         distributed=False,
     )
@@ -140,8 +139,8 @@ if __name__ == "__main__":
         pickle.dump(tokenizer, fout)
 
     for ep in range(args.epoch):
-        print(f"[INFO] traing at epoch {ep + 1}")
-        loss = train_g2s(
+        print(f"[INFO] training at epoch {ep + 1}")
+        loss = train_matchretro_stage2(
             loader=train_loader,
             model=model,
             optimizer=optimizer,
@@ -149,6 +148,8 @@ if __name__ == "__main__":
             device=device,
             pad="<PAD>",
             unk="<UNK>",
+            cls_weight=args.cls_weight,
+            match_weight=args.match_weight,
             warmup=(ep < args.warmup),
             grad_accum_steps=args.grad_accum_steps,
             ema_wrapper=ema_wrapper,
@@ -164,14 +165,14 @@ if __name__ == "__main__":
                 valid_metric = eval_greedy_canonical(
                     loader=val_loader,
                     model=model,
-                    model_type="ualign",
+                    model_type="matchretro",
                     device=device,
                     tokenizer=tokenizer,
                     max_len=args.max_len,
                 ).get_all_value_dict()
                 test_metric = None
             else:
-                valid_metric = eval_g2s(
+                valid_metric = eval_matchretro_stage2(
                     loader=val_loader,
                     model=model,
                     tokenizer=tokenizer,
@@ -180,7 +181,7 @@ if __name__ == "__main__":
                     device=device,
                     unk="<UNK>",
                 )
-                test_metric = eval_g2s(
+                test_metric = eval_matchretro_stage2(
                     loader=test_loader,
                     model=model,
                     tokenizer=tokenizer,
@@ -231,7 +232,7 @@ if __name__ == "__main__":
         best_test_metric = eval_greedy_canonical(
             loader=test_loader,
             model=model,
-            model_type="ualign",
+            model_type="matchretro",
             device=device,
             tokenizer=tokenizer,
             max_len=args.max_len,

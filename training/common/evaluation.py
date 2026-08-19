@@ -4,12 +4,12 @@ import torch
 from rdkit import Chem
 from tqdm import tqdm
 
-from ..chemistry_parse import cano_mol
-from ..data_utils import should_early_stop_by_best_epoch
-from ..inference_tools import (
+from inference.decoding import (
     greedy_inference_by_model,
 )
-from .common import MetricCollector, MetricManager
+from utils.chemistry_parse import cano_mol
+from utils.data_utils import should_early_stop_by_best_epoch
+from .ops import MetricCollector, MetricManager
 
 
 GREEDY_EVAL_DEFAULT_MAX_LEN = 500

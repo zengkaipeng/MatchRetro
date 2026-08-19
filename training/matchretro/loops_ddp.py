@@ -1,11 +1,11 @@
 import torch
 from tqdm import tqdm
 
-from .common import (
+from training.common.ops import (
     MetricCollector, MetricManager, calc_trans_loss, correct_trans_output,
     eval_seq_acc, eval_token_acc, warmup_lr_scheduler
 )
-from .matchretro_training import (
+from .loops import (
     _build_matchretro_ae_inputs,
     _build_matchretro_stage2_inputs,
     _calc_match_loss,

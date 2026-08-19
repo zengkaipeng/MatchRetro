@@ -8,14 +8,14 @@ import torch
 from model.matchretro import MatchRetro
 from model.ualign import UAlign
 
-from .Dataset import col_fn_Inference, col_fn_Inference_matchretro
-from .data_utils import (
+from utils.Dataset import col_fn_Inference, col_fn_Inference_matchretro
+from utils.data_utils import (
     ensure_tokenizer_special_tokens,
     fix_seed,
     get_rxn_special_tokens,
 )
-from .tokenlizer import DEFAULT_SP
-from .inference_tools import beam_search_by_model, greedy_inference_by_model
+from utils.tokenlizer import DEFAULT_SP
+from .decoding import beam_search_by_model, greedy_inference_by_model
 
 
 @dataclass(frozen=True)

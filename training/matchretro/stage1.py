@@ -14,16 +14,15 @@ from utils.data_utils import (
     load_moles,
     should_early_stop_by_best_epoch,
 )
-from utils.training import (
+from training.common import (
     add_stage1_arguments,
     create_training_artifact_paths,
-    eval_matchretro_ae,
     load_initial_training_checkpoint,
     prepare_stage1_runtime,
     resolve_training_device,
     set_training_seed,
-    train_matchretro_ae,
 )
+from .loops import eval_matchretro_ae, train_matchretro_ae
 
 
 if __name__ == "__main__":
@@ -31,7 +30,7 @@ if __name__ == "__main__":
     add_stage1_arguments(
         parser,
         model_name="MatchRetro",
-        base_log="log_expaling_ae",
+        base_log="log_matchretro_ae",
         distributed=False,
         matchretro=True,
     )

@@ -6,7 +6,7 @@ from tqdm import tqdm
 
 from utils.Dataset import InferenceDataset2D
 from utils.data_utils import load_inference_data
-from utils.inference_runtime import (
+from inference.runtime import (
     add_beam_arguments,
     add_generation_arguments,
     add_model_bundle_arguments,
@@ -16,8 +16,8 @@ from utils.inference_runtime import (
     run_beam_decode,
     write_oom_batch_context,
 )
-from utils.prediction_io import IncrementalPredictionWriter
-from utils.rerank import rerank_predictions
+from inference.output import IncrementalPredictionWriter
+from inference.rerank import rerank_predictions
 
 
 def build_parser():

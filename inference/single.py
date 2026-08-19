@@ -4,7 +4,7 @@ import json
 from torch.utils.data import DataLoader
 
 from utils.Dataset import InferenceDataset2D
-from utils.inference_runtime import (
+from inference.runtime import (
     add_beam_arguments,
     add_generation_arguments,
     add_model_bundle_arguments,
@@ -12,7 +12,7 @@ from utils.inference_runtime import (
     resolve_inference_arguments,
     run_beam_decode,
 )
-from utils.rerank import rerank_predictions
+from inference.rerank import rerank_predictions
 
 
 def build_parser():

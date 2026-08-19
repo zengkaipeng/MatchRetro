@@ -7,13 +7,12 @@ from torch.utils.data import DataLoader
 from torch.optim.lr_scheduler import ExponentialLR
 
 from model.ualign import UAlign
-from utils.training import train_g2s, eval_g2s
 from utils.data_utils import (
     load_moles,
     should_early_stop_by_best_epoch,
 )
 from utils.Dataset import TransDataset, SimpleSeqEvalDataset, col_fn_pretrain
-from utils.training import (
+from training.common import (
     add_stage1_arguments,
     create_training_artifact_paths,
     load_initial_training_checkpoint,
@@ -21,6 +20,7 @@ from utils.training import (
     resolve_training_device,
     set_training_seed,
 )
+from .loops import eval_g2s, train_g2s
 
 
 if __name__ == '__main__':

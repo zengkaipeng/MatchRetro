@@ -89,34 +89,40 @@ The upstream `rdkit.__version__` is preserved for compatibility; `rdkit.__matchr
 
 Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. The aligned-label construction path is the only part that requires the modified RDKit described above.
 
+Run training commands from the repository root. MatchRetro does not require package installation; Python loads the training modules directly from the checkout.
+
 ### MatchRetro
 
-The following historical entry-point filenames contain `expalign`, but each trains the MatchRetro model:
-
-```text
-train_ae_expalign.py
-train_ae_expalign_ddp.py
-train_stageII_expalign.py
-train_stageII_expalign_ddp.py
+```bash
+python -m training.matchretro.stage1 --help
+python -m training.matchretro.stage2 --help
 ```
 
 ### UAlign
 
-```text
-train_ae_ualign.py
-train_ae_ualign_ddp.py
-train_stageII_ualign.py
-train_stageII_ualign_ddp.py
+```bash
+python -m training.ualign.stage1 --help
+python -m training.ualign.stage2 --help
 ```
 
-Use `python <entrypoint> --help` to inspect the current argument contract. Select the dataset, tokenizer, model architecture, EMA configuration, and checkpoints from one matching published-data variant; the corresponding entries will be linked in [Published Data](#published-data) as they are added.
+For distributed training, use the corresponding `stage1_ddp` or `stage2_ddp` module with `torchrun --module`. For example:
+
+```bash
+torchrun \
+  --standalone \
+  --nproc-per-node 4 \
+  --module training.matchretro.stage2_ddp \
+  <other required arguments>
+```
+
+Select the dataset, tokenizer, model architecture, EMA configuration, and checkpoints from one matching published-data variant; the corresponding entries will be linked in [Published Data](#published-data) as they are added.
 
 ### Stage-II evaluation
 
 The Stage-II trainers use the existing fast, teacher-forced evaluation by default. Add `--use_greedy_eval` when validation and checkpoint selection should instead reflect free-running generation:
 
 ```bash
-python train_stageII_expalign.py <other required arguments> --use_greedy_eval
+python -m training.matchretro.stage2 <other required arguments> --use_greedy_eval
 ```
 
 This mode greedily decodes one reactant SMILES for each validation product and compares the canonicalized prediction with the canonicalized reference. It reports `canonical_acc` and `valid_smiles_rate`, selects checkpoints by canonical accuracy with validity as the tie-breaker, and stops early only after neither metric has improved within the configured early-stop window. The test split is decoded once after reloading the selected checkpoint.
@@ -129,17 +135,19 @@ When the task is limited to loading already-trained checkpoints for inference, n
 
 ### Batch beam-search inference
 
-`inference.py` is the primary inference entry point for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output. `evaluate_dir.py` evaluates one directory of output shards with canonical-SMILES Top-k accuracy.
+`inference.beam` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output. `evaluation.directory` evaluates one directory of output shards with canonical-SMILES Top-k accuracy.
 
 ```bash
-python inference.py --help
-python evaluate_dir.py --help
+python -m inference.beam --help
+python -m evaluation.directory --help
 ```
+
+Round-trip evaluation is available through `python -m evaluation.round_trip --help`.
 
 For example, the USPTO-50K MatchRetro decoding settings without test-time augmentation are:
 
 ```bash
-python inference.py \
+python -m inference.beam \
   --model_type matchretro \
   --data_path path/to/canonicalized_raw_test.csv \
   --checkpoint path/to/model.pth \
@@ -159,7 +167,7 @@ python inference.py \
 The corresponding 20-view test-time augmentation example changes the output directory, batch size, augmentation count, and rank-decay coefficient:
 
 ```bash
-python inference.py \
+python -m inference.beam \
   --model_type matchretro \
   --data_path path/to/canonicalized_raw_test.csv \
   --checkpoint path/to/model.pth \
@@ -196,18 +204,18 @@ Use the dataset, tokenizer, model configuration, EMA configuration, and checkpoi
 
 ### Single-product beam-search inference
 
-`inference_one.py` runs beam search for one product SMILES and prints the ranked prediction object. It supports the same MatchRetro/UAlign model selection, augmentation-dependent reranking, beam controls, and KV cache as the batch entry point. Use `--output_json` to save the result; models whose architecture defines reaction classes also require `--input_class`.
+`inference.single` runs beam search for one product SMILES and prints the ranked prediction object. It supports the same MatchRetro/UAlign model selection, augmentation-dependent reranking, beam controls, and KV cache as the batch entry point. Use `--output_json` to save the result; models whose architecture defines reaction classes also require `--input_class`.
 
 ```bash
-python inference_one.py --help
+python -m inference.single --help
 ```
 
 ### Optional greedy inference
 
-`greedy_inference.py` provides batched one-candidate decoding for MatchRetro and UAlign. It is intended for diagnostics, lightweight checks, and workflows that explicitly need greedy decoding; beam search remains the normal released-model evaluation path. MatchRetro does not provide separate greedy prediction-result files in the released data.
+`inference.greedy` provides batched one-candidate decoding for MatchRetro and UAlign. It is intended for diagnostics, lightweight checks, and workflows that explicitly need greedy decoding; beam search remains the normal released-model evaluation path. MatchRetro does not provide separate greedy prediction-result files in the released data.
 
 ```bash
-python greedy_inference.py --help
+python -m inference.greedy --help
 ```
 
 Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output has the following structure:

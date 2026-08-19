@@ -9,9 +9,9 @@ from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from model.matchretro import MatchRetro
+from model.ualign import UAlign
 from utils.ema import create_ema_wrapper
-from utils.Dataset import RetroDataset2DMatchRetro, col_fn_retro_matchretro
+from utils.Dataset import RetroDataset2D, col_fn_retro
 from utils.data_utils import (
     load_rxn_class_labels,
 )
@@ -21,11 +21,10 @@ from utils.distributed_utils import (
     init_distributed_from_env,
     resolve_shared_run_name,
 )
-from utils.training import (
+from training.common import (
     add_stage2_arguments,
     create_training_artifact_paths,
     create_model_stage2_evaluation_policy,
-    eval_matchretro_stage2_ddp,
     eval_greedy_canonical,
     load_ema_configuration,
     load_initial_training_checkpoint,
@@ -34,8 +33,8 @@ from utils.training import (
     read_reaction_split,
     save_model_weights,
     set_training_seed,
-    train_matchretro_stage2_ddp,
 )
+from .loops_ddp import eval_g2s_ddp, train_g2s_ddp
 
 def main_worker(args, tokenizer, model_arch, ema_config):
     device, verbose = init_distributed_from_env(args)
@@ -61,21 +60,21 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         use_rxn_class = model_arch.get("n_class", None) is not None
         num_class = model_arch.get("n_class", None)
 
-        train_set = RetroDataset2DMatchRetro(
+        train_set = RetroDataset2D(
             rxns=train_df["reactants>reagents>production"].tolist(),
             rxn_class=load_rxn_class_labels(
                 train_df, context="train split", num_class=num_class
             ) if use_rxn_class else None,
             aug_prob=args.smiles_aug_prob,
         )
-        val_set = RetroDataset2DMatchRetro(
+        val_set = RetroDataset2D(
             rxns=val_df["reactants>reagents>production"].tolist(),
             rxn_class=load_rxn_class_labels(
                 val_df, context="val split", num_class=num_class
             ) if use_rxn_class else None,
             aug_prob=0,
         )
-        test_set = RetroDataset2DMatchRetro(
+        test_set = RetroDataset2D(
             rxns=test_df["reactants>reagents>production"].tolist(),
             rxn_class=load_rxn_class_labels(
                 test_df, context="test split", num_class=num_class
@@ -93,7 +92,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
 
         train_loader = DataLoader(
             train_set,
-            collate_fn=col_fn_retro_matchretro,
+            collate_fn=col_fn_retro,
             batch_size=args.bs,
             shuffle=False,
             pin_memory=True,
@@ -102,7 +101,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         )
         valid_loader = DataLoader(
             val_set,
-            collate_fn=col_fn_retro_matchretro,
+            collate_fn=col_fn_retro,
             batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
             shuffle=False,
             pin_memory=True,
@@ -111,7 +110,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
         )
         test_loader = DataLoader(
             test_set,
-            collate_fn=col_fn_retro_matchretro,
+            collate_fn=col_fn_retro,
             batch_size=args.eval_bs if args.use_greedy_eval else args.bs,
             shuffle=False,
             pin_memory=True,
@@ -119,7 +118,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
             num_workers=args.num_workers,
         )
 
-        model = MatchRetro(**model_arch).to(device)
+        model = UAlign(**model_arch).to(device)
         load_initial_training_checkpoint(model, args, device)
 
         if args.use_ema:
@@ -135,9 +134,8 @@ def main_worker(args, tokenizer, model_arch, ema_config):
 
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
         lr_scher = ExponentialLR(optimizer, args.lrgamma)
-
         evaluation_policy = create_model_stage2_evaluation_policy(
-            "matchretro",
+            "ualign",
             use_greedy=args.use_greedy_eval,
             distributed=True,
         )
@@ -166,10 +164,10 @@ def main_worker(args, tokenizer, model_arch, ema_config):
 
         for ep in range(args.epoch):
             if verbose:
-                print(f"[INFO] training at epoch {ep + 1}")
+                print(f"[INFO] traing at epoch {ep + 1}")
             train_sampler.set_epoch(ep)
 
-            loss = train_matchretro_stage2_ddp(
+            loss = train_g2s_ddp(
                 loader=train_loader,
                 model=model,
                 optimizer=optimizer,
@@ -177,8 +175,6 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                 tokenizer=tokenizer,
                 pad_token="<PAD>",
                 unk="<UNK>",
-                cls_weight=args.cls_weight,
-                match_weight=args.match_weight,
                 warmup=(ep < args.warmup),
                 verbose=show_progress,
                 grad_accum_steps=args.grad_accum_steps,
@@ -193,7 +189,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                     valid_results = eval_greedy_canonical(
                         loader=valid_loader,
                         model=model.module,
-                        model_type="matchretro",
+                        model_type="ualign",
                         device=device,
                         tokenizer=tokenizer,
                         max_len=args.max_len,
@@ -201,7 +197,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                     )
                     test_results = None
                 else:
-                    valid_results = eval_matchretro_stage2_ddp(
+                    valid_results = eval_g2s_ddp(
                         loader=valid_loader,
                         model=model,
                         device=device,
@@ -211,7 +207,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                         unk_token="<UNK>",
                         verbose=show_progress,
                     )
-                    test_results = eval_matchretro_stage2_ddp(
+                    test_results = eval_g2s_ddp(
                         loader=test_loader,
                         model=model,
                         device=device,
@@ -256,9 +252,9 @@ def main_worker(args, tokenizer, model_arch, ema_config):
                     if is_best:
                         save_model_weights(model, model_dir)
 
-                evaluation_policy.update_metric_tracking(
-                    metric_best_val, metric_best_ep, valid_metric, ep
-                )
+            evaluation_policy.update_metric_tracking(
+                metric_best_val, metric_best_ep, valid_metric, ep
+            )
 
             if (
                 args.early_stop >= 5
@@ -278,7 +274,7 @@ def main_worker(args, tokenizer, model_arch, ema_config):
             best_test_results = eval_greedy_canonical(
                 loader=test_loader,
                 model=model.module,
-                model_type="matchretro",
+                model_type="ualign",
                 device=device,
                 tokenizer=tokenizer,
                 max_len=args.max_len,
@@ -301,18 +297,18 @@ def main_worker(args, tokenizer, model_arch, ema_config):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("MatchRetro Stage-II Training DDP")
+    parser = argparse.ArgumentParser("UAlign Stage-II Training DDP")
     add_stage2_arguments(
         parser,
-        model_name="MatchRetro",
-        base_log="log_matchretro",
+        model_name="UAlign",
+        base_log="log_ualign",
         distributed=True,
-        matchretro=True,
+        matchretro=False,
     )
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
     tokenizer, model_arch = prepare_stage2_runtime(
-        args, parser, require_token_to_atom=True
+        args, parser, require_token_to_atom=False
     )
     ema_config = load_ema_configuration(args)
     set_training_seed(args.seed)

@@ -6,7 +6,7 @@ from tqdm import tqdm
 
 from utils.Dataset import InferenceDataset2D
 from utils.data_utils import load_inference_data
-from utils.inference_runtime import (
+from inference.runtime import (
     add_generation_arguments,
     add_model_bundle_arguments,
     is_cuda_oom_error,
@@ -15,7 +15,7 @@ from utils.inference_runtime import (
     run_greedy_decode,
     write_oom_batch_context,
 )
-from utils.prediction_io import IncrementalPredictionWriter
+from inference.output import IncrementalPredictionWriter
 
 
 def _format_output_records(answers, raw_infos):

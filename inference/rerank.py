@@ -2,7 +2,7 @@ import math
 
 from rdkit import Chem
 
-from .chemistry_parse import cano_mol
+from utils.chemistry_parse import cano_mol
 
 
 SCORE_TYPE_LOG_PROBABILITY = "log_probability"

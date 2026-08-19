@@ -2,8 +2,8 @@ from tqdm import tqdm
 import numpy as np
 import torch
 
-from ..tensor_utils import generate_tgt_mask
-from .common import (
+from utils.tensor_utils import generate_tgt_mask
+from training.common.ops import (
     warmup_lr_scheduler, calc_trans_loss, eval_seq_acc, eval_token_acc,
     correct_trans_output, MetricCollector, MetricManager,
     ensure_no_unk_token_batch

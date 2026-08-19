@@ -8,12 +8,8 @@ from torch.optim.lr_scheduler import ExponentialLR
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from model.matchretro import MatchRetro
-from utils.Dataset import (
-    SimpleSeqEvalDataset,
-    TransDataset,
-    col_fn_pretrain_matchretro,
-)
+from model.ualign import UAlign
+from utils.Dataset import SimpleSeqEvalDataset, TransDataset, col_fn_pretrain
 from utils.data_utils import (
     load_moles,
     should_early_stop_by_best_epoch,
@@ -23,15 +19,14 @@ from utils.distributed_utils import (
     init_distributed_from_env,
     resolve_shared_run_name,
 )
-from utils.training import (
+from training.common import (
     add_stage1_arguments,
     create_training_artifact_paths,
-    eval_matchretro_ae_ddp,
     load_initial_training_checkpoint,
     prepare_stage1_runtime,
     set_training_seed,
-    train_matchretro_ae_ddp,
 )
+from .loops_ddp import eval_g2s_ddp, train_g2s_ddp
 
 
 def main_worker(args, tokenizer, model_arch):
@@ -65,7 +60,7 @@ def main_worker(args, tokenizer, model_arch):
 
         train_loader = DataLoader(
             train_set,
-            collate_fn=col_fn_pretrain_matchretro,
+            collate_fn=col_fn_pretrain,
             batch_size=args.bs,
             shuffle=False,
             pin_memory=True,
@@ -74,7 +69,7 @@ def main_worker(args, tokenizer, model_arch):
         )
         test_loader = DataLoader(
             test_set,
-            collate_fn=col_fn_pretrain_matchretro,
+            collate_fn=col_fn_pretrain,
             batch_size=args.bs,
             shuffle=False,
             pin_memory=True,
@@ -82,9 +77,7 @@ def main_worker(args, tokenizer, model_arch):
             num_workers=args.num_workers,
         )
 
-        model = MatchRetro(**model_arch).to(device)
-        model.cls_layer.requires_grad_(False)
-        model.lg_rep.requires_grad_(False)
+        model = UAlign(**model_arch).to(device)
         load_initial_training_checkpoint(model, args, device)
 
         model = torch.nn.parallel.DistributedDataParallel(
@@ -114,30 +107,30 @@ def main_worker(args, tokenizer, model_arch):
 
         for ep in range(args.epoch):
             if verbose:
-                print(f"[INFO] training at epoch {ep + 1}")
+                print(f"[INFO] traing at epoch {ep + 1}")
 
             train_sampler.set_epoch(ep)
-            loss = train_matchretro_ae_ddp(
+            loss = train_g2s_ddp(
+                unk="<UNK>",
+                pad_token="<PAD>",
                 loader=train_loader,
                 model=model,
                 optimizer=optimizer,
                 tokenizer=tokenizer,
                 device=device,
-                pad_token="<PAD>",
-                unk="<UNK>",
                 warmup=(ep < args.warmup),
                 verbose=show_progress,
-                weight_match=args.weight_match,
                 grad_accum_steps=args.grad_accum_steps,
             )
-            test_results = eval_matchretro_ae_ddp(
+
+            test_results = eval_g2s_ddp(
+                pad_token="<PAD>",
+                end_token="<END>",
+                unk_token="<UNK>",
                 loader=test_loader,
                 model=model,
                 tokenizer=tokenizer,
                 device=device,
-                pad_token="<PAD>",
-                end_token="<END>",
-                unk_token="<UNK>",
                 verbose=show_progress,
             )
 
@@ -189,18 +182,19 @@ def main_worker(args, tokenizer, model_arch):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("MatchRetro Stage-I Training DDP")
+    parser = argparse.ArgumentParser("UAlign Stage-I Training DDP")
     add_stage1_arguments(
         parser,
-        model_name="MatchRetro",
-        base_log="log_expaling_ae",
+        model_name="UAlign",
+        base_log="log_ualign_ae",
         distributed=True,
-        matchretro=True,
+        matchretro=False,
     )
     args = parser.parse_args()
     args.kill_protect = max(args.kill_protect, args.warmup)
     tokenizer, model_arch = prepare_stage1_runtime(
-        args, require_token_to_atom=True
+        args, require_token_to_atom=False
     )
+    print(f"[INFO] padding index", tokenizer.token2idx["<PAD>"])
     set_training_seed(args.seed)
     main_worker(args, tokenizer, model_arch)
