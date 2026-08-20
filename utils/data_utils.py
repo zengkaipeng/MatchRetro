@@ -51,18 +51,14 @@ def validate_tokenizer_compatibility(tokenizer, sp_token, *, context):
         )
 
 
-def validate_model_architecture(model_arch):
+def load_model_architecture(model_arch_path):
+    with open(model_arch_path) as fin:
+        model_arch = json.load(fin)
     if "n_class" in model_arch:
         raise ValueError(
             "model architecture JSON must not define n_class; pass "
             "--num_class to select class conditioning"
         )
-
-
-def load_model_architecture(model_arch_path):
-    with open(model_arch_path) as fin:
-        model_arch = json.load(fin)
-    validate_model_architecture(model_arch)
     return model_arch
 
 

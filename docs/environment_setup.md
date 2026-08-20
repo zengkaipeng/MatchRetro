@@ -63,7 +63,7 @@ Run `bash scripts/env/setup_environment.sh --help` for the command-line summary.
 | `--rdkit-profile PROFILE` | `official` or `modified` | `modified` | Both profiles | Select official conda-forge RDKit for checkpoint-only inference, or compile MatchRetro-modified RDKit for aligned-label construction and training. |
 | `--install-mode MODE` | `conda` or `intree` | `conda` | Modified profile | Install modified RDKit into the selected Conda environment, or install development artifacts into its source tree. It has no build effect with the official profile. |
 | `--work-dir PATH` | Writable directory | `REPO/.build` | Both profiles | Store setup-owned Conda, Pip, and temporary caches. The modified profile also stores downloaded RDKit source and default build files here. Existing contents are reused when possible. |
-| `--rdkit-source PATH` | Existing RDKit source directory | Download `Release_2024_09` under the work directory | Modified profile | Reuse an already extracted RDKit tree instead of downloading one. The setup still verifies and applies the bundled MatchRetro overlay. Passing this option with the official profile is an error. |
+| `--rdkit-source PATH` | Existing RDKit source directory | Download `Release_2024_09` under the work directory | Modified profile | Reuse an already extracted RDKit tree instead of downloading one. The setup still applies the tracked MatchRetro overlay and verifies the resulting API before compilation. Passing this option with the official profile is an error. |
 | `--pyg-extensions MODE` | `always` or `never` | `always` | Both profiles | Install the five matching compiled PyG extension packages, or deliberately skip them for minimal correctness testing and troubleshooting. |
 | `--jobs N` | Positive integer | `8` | Modified profile | Set parallel workers for both `cmake --build --parallel N` and `ctest --parallel N`. It does not control Conda solving, downloads, or the official profile. |
 | `--allow-cpu` | Flag; no value | Disabled | Both profiles | Skip the CUDA-device smoke-test gate. It does not replace the CUDA-enabled PyTorch packages with CPU-only builds. |
@@ -85,7 +85,7 @@ For the modified profile, `--install-mode conda` is recommended for normal train
 
 `--work-dir` controls setup-owned caches independently of the Conda environment location. This separation is useful when environments and package/build caches belong on different disks. For the modified profile, it also contains the downloaded source and default build directory.
 
-Use `--rdkit-source` when a complete RDKit source tree has already been downloaded or transferred to a restricted-network server. The path is not an installed RDKit package: the setup script verifies the source, applies the overlay, and compiles it normally.
+Use `--rdkit-source` when a complete RDKit source tree has already been downloaded or transferred to a restricted-network server. The path is not an installed RDKit package: the setup script applies the tracked overlay, verifies the resulting API, and compiles it normally.
 
 ### PyG extensions, parallelism, and CUDA verification
 
@@ -150,7 +150,7 @@ Use `--pyg-extensions never` only when you deliberately want a minimal correctne
 
 ## Modified RDKit within the full setup
 
-The `modified` profile downloads the official RDKit `Release_2024_09` source, verifies and applies the bundled MatchRetro overlay, invokes `scripts/env/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Its supported source-build profile enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol in addition to the normal RDKit Python wrappers and `MolToSmilesGivenOrder`. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
+The `modified` profile downloads the official RDKit `Release_2024_09` source, applies the tracked MatchRetro overlay, verifies the resulting API, invokes `scripts/env/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Its supported source-build profile enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol in addition to the normal RDKit Python wrappers and `MolToSmilesGivenOrder`. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
 
 If the target server cannot download the RDKit source, prepare it on another machine:
 
@@ -165,7 +165,7 @@ If the target server cannot download the RDKit source, prepare it on another mac
      --rdkit-source /data/src/rdkit-Release_2024_09
    ```
 
-The setup script still verifies and applies the MatchRetro overlay to this source tree. Source preparation, build dependencies, enabled integrations, optional CMake components, Ninja and Make behavior, parallel compilation, CTest, installation modes, and external-source fallbacks are documented in [Modified RDKit build](modified_rdkit_build.md).
+The setup script still applies the tracked MatchRetro overlay to this source tree and verifies the resulting API. Source preparation, build dependencies, enabled integrations, optional CMake components, Ninja and Make behavior, parallel compilation, CTest, installation modes, and external-source fallbacks are documented in [Modified RDKit build](modified_rdkit_build.md).
 
 ## Verification
 

@@ -12,9 +12,8 @@ temp.txt
 debug_data/uspto_mit_datacheck/
 data_processing/uspto_mit_datacheck.py
 analysis/
-tests/
 .build/
 envs/
-rdkit_modified/
+tests/
 README_working_log.md
 ENVIRONMENT_agent.md

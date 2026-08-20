@@ -75,10 +75,11 @@ def load_initial_training_checkpoint(model, args, device):
             "Checkpoint contains unexpected model keys: "
             + ", ".join(sorted(unexpected))
         )
-    if missing - allowed_missing:
+    if missing and missing != allowed_missing:
         raise RuntimeError(
-            "Checkpoint is missing model keys: "
-            + ", ".join(sorted(missing - allowed_missing))
+            "Checkpoint must either be complete or omit exactly the "
+            "Stage-I class-conditioning parameter set. Missing keys: "
+            + ", ".join(sorted(missing))
         )
     mismatched_shapes = [
         key for key in set(model_state) & set(weight)

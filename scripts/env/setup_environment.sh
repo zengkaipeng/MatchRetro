@@ -43,8 +43,7 @@ PYG_EXTENSIONS="always"
 JOBS=8
 ALLOW_CPU=0
 RDKIT_TAG="Release_2024_09"
-RDKIT_OVERLAY="$REPO_ROOT/rdkit_modified_code.zip"
-RDKIT_OVERLAY_SHA256="74dfd79fe0d3bd8aaf9e2462993e729e535169cdb198ea491b72af164f264ccd"
+RDKIT_OVERLAY_DIR="$REPO_ROOT/rdkit_modified"
 
 while (($#)); do
   case "$1" in
@@ -122,8 +121,8 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   echo "--jobs must be a positive integer" >&2
   exit 2
 fi
-if [[ "$RDKIT_PROFILE" == "modified" && ! -f "$RDKIT_OVERLAY" ]]; then
-  echo "Missing RDKit overlay: $RDKIT_OVERLAY" >&2
+if [[ "$RDKIT_PROFILE" == "modified" && ! -d "$RDKIT_OVERLAY_DIR" ]]; then
+  echo "Missing RDKit overlay directory: $RDKIT_OVERLAY_DIR" >&2
   exit 2
 fi
 
@@ -342,25 +341,8 @@ PY
   fi
   RDKIT_SOURCE="$(cd "$RDKIT_SOURCE" && pwd)"
 
-  python - "$RDKIT_OVERLAY" "$RDKIT_OVERLAY_SHA256" "$RDKIT_SOURCE" <<'PY'
-import hashlib
-import sys
-import zipfile
-
-archive, expected_sha256, destination = sys.argv[1:]
-digest = hashlib.sha256()
-with open(archive, "rb") as source:
-    for block in iter(lambda: source.read(1024 * 1024), b""):
-        digest.update(block)
-actual_sha256 = digest.hexdigest()
-if actual_sha256 != expected_sha256:
-    raise SystemExit(
-        f"RDKit overlay checksum mismatch: {actual_sha256} != {expected_sha256}"
-    )
-print(f"Verified RDKit overlay: {actual_sha256}")
-with zipfile.ZipFile(archive) as source:
-    source.extractall(destination)
-PY
+  cp -a "$RDKIT_OVERLAY_DIR/." "$RDKIT_SOURCE/"
+  echo "Applied RDKit overlay from $RDKIT_OVERLAY_DIR"
 
   "$SCRIPT_DIR/build_rdkit.sh" \
     --source "$RDKIT_SOURCE" \

@@ -65,19 +65,17 @@ The builder does not accept a silent feature downgrade. It checks the configured
 
 ## Prepare the source tree
 
-Start from the official RDKit [`Release_2024_09` source archive](https://github.com/rdkit/rdkit/archive/refs/tags/Release_2024_09.zip) and apply the repository's [`rdkit_modified_code.zip`](../rdkit_modified_code.zip) overlay. This ZIP is the canonical tracked overlay; the repository does not keep a second extracted copy. RDKit's upstream [build-from-source documentation](https://github.com/rdkit/rdkit/blob/master/Docs/Book/Install.md) provides additional platform background. Paths below are examples and should be replaced with paths suitable for your system.
+Start from the official RDKit [`Release_2024_09` source archive](https://github.com/rdkit/rdkit/archive/refs/tags/Release_2024_09.zip) and apply the repository's tracked [`rdkit_modified/`](../rdkit_modified/) overlay. The directory is the canonical overlay and remains directly browsable in the repository. RDKit's upstream [build-from-source documentation](https://github.com/rdkit/rdkit/blob/master/Docs/Book/Install.md) provides additional platform background. Paths below are examples and should be replaced with paths suitable for your system.
 
-One extraction method that needs no system `unzip` command is:
+On Linux, copy the overlay directly into the root of the extracted official source tree:
 
 ```bash
-python -m zipfile -e \
-  rdkit_modified_code.zip \
-  /path/to/rdkit-Release_2024_09
+cp -a rdkit_modified/. /path/to/rdkit-Release_2024_09/
 ```
 
-Run this command from the MatchRetro repository root, or replace `rdkit_modified_code.zip` with its absolute path. The overlay replaces only the provided code paths in the official source tree. `build_rdkit.sh` stops before configuration if the resulting tree does not contain `MolToSmilesGivenOrder`.
+Run this command from the MatchRetro repository root, or replace `rdkit_modified` with its absolute path. The overlay replaces only the provided code paths in the official source tree. `build_rdkit.sh` stops before configuration if the resulting tree does not contain `MolToSmilesGivenOrder`.
 
-The end-to-end `setup_environment.sh --rdkit-profile modified` path performs source download, overlay verification, and extraction automatically. The standalone builder assumes those preparation steps are already complete.
+The end-to-end `setup_environment.sh --rdkit-profile modified` path performs the official source download, extraction, and overlay copy automatically. The standalone builder assumes those preparation steps are already complete.
 
 ## Build and install
 
@@ -230,7 +228,7 @@ Catch2 is a C++ build-and-test dependency, not an RDKit import dependency. The b
 
 ### The overlay is missing
 
-Apply `rdkit_modified_code.zip` to the official source root. The builder checks for `MolToSmilesGivenOrder` before starting CMake.
+Copy `rdkit_modified/.` into the official source root. The builder checks for `MolToSmilesGivenOrder` before starting CMake.
 
 ### The configured generator is unavailable
 
