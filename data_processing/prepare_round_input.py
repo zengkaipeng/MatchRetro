@@ -1,10 +1,11 @@
 import argparse
 import json
 import os
-import re
 
 from rdkit import Chem
 from tqdm import tqdm
+
+from utils.tokenlizer import smi_tokenizer as tokenize_smiles
 
 
 def iter_result_json_paths(data_path):
@@ -27,20 +28,13 @@ def load_answers_from_folder(data_path):
 
 
 def smi_tokenizer(smi):
-    pattern = (
-        r"(\[[^\]]+]|Br?|Cl?|N|O|S|P|F|I|b|c|n|o|s|p|\(|\)|\.|=|#|-|\+|\\|\/|:|"
-        r"~|@|\?|>|\*|\$|\%[0-9]{2}|[0-9])"
-    )
-    regex = re.compile(pattern)
-    smi = smi.replace('->', '-').replace('<-', '-')
-    tokens = [tok for tok in regex.findall(smi)]
-    assert smi == "".join(tokens), f"{smi}, {''.join(tokens)}"
-    return " ".join(tokens)
+    normalized_smi = smi.replace("->", "-").replace("<-", "-")
+    return " ".join(tokenize_smiles(normalized_smi, strict=True))
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(
-        "Prepare round input from inference result folder"
+        description="Prepare round-trip input from an inference result folder."
     )
     parser.add_argument(
         "--data_path",
@@ -54,7 +48,11 @@ def main():
         type=str,
         help="folder to save index.json and src.txt",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     os.makedirs(args.output_folder, exist_ok=True)
     answers, used_files = load_answers_from_folder(args.data_path)
@@ -102,7 +100,8 @@ def main():
     print(f"[INFO] src lines: {len(srcs)}")
     print(f"[INFO] saved: {out_index}")
     print(f"[INFO] saved: {out_src}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

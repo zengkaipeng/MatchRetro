@@ -406,8 +406,8 @@ def build_parser():
     return parser
 
 
-def main():
-    args = build_parser().parse_args()
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     summary = run_clean(
         input_csv=args.input_csv,
         output_dir=args.output_dir,
@@ -415,7 +415,8 @@ def main():
         chunk_size=args.chunk_size,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

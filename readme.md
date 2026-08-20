@@ -85,6 +85,19 @@ assert hasattr(Chem, "MolToSmilesGivenOrder")
 
 The upstream `rdkit.__version__` is preserved for compatibility; `rdkit.__matchretro_version__` is the explicit MatchRetro patch marker.
 
+## Data Preparation
+
+Obtain the raw USPTO datasets by following the procedure in the [UAlign paper](https://link.springer.com/article/10.1186/s13321-024-00877-2), or use the raw and processed files in [UAlign's published data](https://drive.google.com/drive/folders/1hADgJ_Sga7xVao73ChlQy74bieS-5kYX?usp=drive_link), as linked from its [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn). From the repository root, clean each USPTO-50K or USPTO-FULL CSV split with the shared cleaner, or clean all three USPTO-MIT text splits together:
+
+```bash
+python -m data_processing.clear_uspto_full_and_50k RAW_SPLIT.csv OUTPUT_DIR
+python -m data_processing.clear_uspto_mit --input_folder RAW_MIT_DIR --output_dir OUTPUT_DIR
+```
+
+These commands write the `canonicalized_*` files consumed by the remaining preparation steps. Matching canonicalized files will also be distributed through MatchRetro's Google Drive; its link will be added to [Published Data](#published-data) with the completed data release.
+
+For each train, validation, and test split, run `python -m data_processing.make_multi_random_smiles_dataset` to create `cano_<split>_<N>x.json`, then pass all three JSON files to `python -m data_processing.generate_tokens`. Use `N=20` for USPTO-50K, `N=5` for USPTO-FULL, and `N=10` for USPTO-MIT. Only the augmented validation JSON is used during training; the train and test augmented JSON files are generated solely to build a more comprehensive tokenizer, because randomized SMILES can expose syntax tokens such as additional ring-closure tokens. Run either module with `--help` for its complete arguments; the paper provides the detailed preparation procedure.
+
 ## Training
 
 Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. The aligned-label construction path is the only part that requires the modified RDKit described above.
@@ -150,7 +163,7 @@ python -m inference.beam_dataset --help
 python -m evaluation.directory --help
 ```
 
-Round-trip evaluation is available through `python -m evaluation.round_trip --help`.
+Prepare its forward-prediction inputs with `python -m data_processing.prepare_round_input --help`, then run round-trip evaluation with `python -m evaluation.round_trip --help`.
 
 The complete USPTO-50K example runs canonical and 20-view test-time-augmentation inference for one checkpoint:
 

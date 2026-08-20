@@ -366,8 +366,10 @@ def run_part(input_txt, output_csv, workers, chunk_size, id_marker):
     return id_marker, dict(stats_total), invalid_examples_total
 
 
-def main():
-    parser = argparse.ArgumentParser()
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="Canonicalize and filter the three USPTO-MIT data splits."
+    )
     parser.add_argument(
         "--input_folder",
         required=True,
@@ -390,7 +392,11 @@ def main():
         default=2000,
         help="Number of raw lines per multiprocessing task.",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     disable_rdkit_log()
     input_dir = Path(args.input_folder)
@@ -456,7 +462,8 @@ def main():
         encoding="utf-8",
     )
     print(f"[INFO] summary written to {summary_path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
