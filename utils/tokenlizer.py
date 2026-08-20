@@ -175,7 +175,7 @@ class Tokenizer:
         return [self.decode_atom_1d(x) for x in atom_idx]
 
 
-def smi_tokenizer(smi, use_ext=True):
+def smi_tokenizer(smi, use_ext=True, strict=False):
     """
     Tokenize a SMILES molecule or reaction
     """
@@ -184,11 +184,15 @@ def smi_tokenizer(smi, use_ext=True):
     else:
         regex = re.compile(SMI_REGEX_PATTERN)
     tokens = [token for token in regex.findall(smi)]
-    # assert smi == ''.join(tokens), f"smi is {smi}"
-    if smi != ''.join(tokens):
+    tokenized_smi = ''.join(tokens)
+    if smi != tokenized_smi and strict:
+        raise ValueError(
+            f"SMILES tokenization is lossy: {smi!r} -> {tokenized_smi!r}"
+        )
+    if smi != tokenized_smi:
         print('[WARNING] Unseen Tokens Found')
         print('[ORG SMILES]', smi)
-        print('[NEW SMILES]', ''.join(tokens))
+        print('[NEW SMILES]', tokenized_smi)
     return tokens
 
 

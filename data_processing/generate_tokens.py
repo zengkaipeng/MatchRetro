@@ -1,20 +1,11 @@
 import argparse
 import json
 import os
-import sys
 from pathlib import Path
 
-from rdkit import Chem
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+from rdkit import Chem, rdBase
 
 from utils.tokenlizer import smi_tokenizer
-
-EXTRA_RING_TOKENS = {str(i) for i in range(1, 10)} | {
-    f"%{i}" for i in range(10, 20)
-}
 
 
 def _load_smiles_list(json_path: str):
@@ -32,7 +23,8 @@ def _load_smiles_list(json_path: str):
 
 def _try_parse_smiles(token: str):
     try:
-        mol = Chem.MolFromSmiles(token)
+        with rdBase.BlockLogs():
+            mol = Chem.MolFromSmiles(token)
     except Exception:
         return None
     if mol is None or mol.GetNumAtoms() == 0:
@@ -81,58 +73,84 @@ def _infer_atom_info(token: str):
     return [atom.GetSymbol(), int(atom.GetIsotope())]
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description=(
-            "Generate token vocabulary JSON from one or more SMILES-list JSON "
-            "files. Usage: provide >=1 input JSON and 1 output JSON path."
-        )
-    )
-    parser.add_argument(
-        "paths",
-        nargs="+",
-        help=(
-            "Positional args: <input_json_1> ... <input_json_n> <output_json>. "
-            "Need at least 2 paths."
-        ),
-    )
-    args = parser.parse_args()
+def _ring_tokens(max_ring_number):
+    if max_ring_number < 0:
+        raise ValueError("max_ring_number must be non-negative")
+    tokens = {str(i) for i in range(1, min(max_ring_number, 9) + 1)}
+    tokens.update(f"%{i}" for i in range(10, max_ring_number + 1))
+    return tokens
 
-    if len(args.paths) < 2:
-        parser.print_help()
-        print(
-            "\nHint: pass at least one input dataset json plus one output json."
-        )
-        return 1
 
-    input_paths = args.paths[:-1]
-    output_path = args.paths[-1]
-
+def build_token_vocabulary(input_paths, max_ring_number=19):
     token_set = set()
     for path in input_paths:
         smiles_list = _load_smiles_list(path)
-        for smi in smiles_list:
-            token_set.update(smi_tokenizer(smi))
+        for index, smi in enumerate(smiles_list):
+            try:
+                token_set.update(smi_tokenizer(smi, strict=True))
+            except ValueError as exc:
+                raise ValueError(f"{path}[{index}]: {exc}") from exc
 
     token_set.add(".")
-    token_set.update(EXTRA_RING_TOKENS)
-    tokens = sorted(list(token_set))
-    token_to_symbols = {tok: _infer_atom_info(tok) for tok in tokens}
+    token_set.update(_ring_tokens(max_ring_number))
+    tokens = sorted(token_set)
+    return {
+        "tokens": tokens,
+        "token_to_symbols": {
+            tok: _infer_atom_info(tok) for tok in tokens
+        },
+    }
 
-    output_dir = os.path.dirname(output_path)
-    if output_dir != "":
-        os.makedirs(output_dir, exist_ok=True)
 
-    with open(output_path, "w") as fout:
-        json.dump(
-            {
-                "tokens": tokens,
-                "token_to_symbols": token_to_symbols,
-            },
-            fout,
-            indent=2,
-            ensure_ascii=False,
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Generate an isotope-aware token vocabulary from one or more "
+            "SMILES-list JSON files."
         )
+    )
+    parser.add_argument(
+        "--input_json",
+        nargs="+",
+        required=True,
+        help="one or more input JSON files containing SMILES lists",
+    )
+    parser.add_argument(
+        "--output_json",
+        required=True,
+        help="output tokenizer JSON path",
+    )
+    parser.add_argument(
+        "--max_ring_number",
+        type=int,
+        default=19,
+        help=(
+            "include ring tokens from 1 through this number; use 10 for "
+            "the historical USPTO-50K vocabulary contract"
+        ),
+    )
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.max_ring_number < 0:
+        parser.error("--max_ring_number must be non-negative")
+
+    token_context = build_token_vocabulary(
+        args.input_json,
+        max_ring_number=args.max_ring_number,
+    )
+
+    output_path = Path(args.output_json)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_suffix(output_path.suffix + ".tmp")
+    with temporary_path.open("w") as fout:
+        json.dump(token_context, fout, indent=2, ensure_ascii=False)
+    os.replace(temporary_path, output_path)
+    print(f"[INFO] tokens: {len(token_context['tokens'])}")
+    print(f"[INFO] saved: {output_path}")
     return 0
 
 

@@ -113,23 +113,47 @@ def find_all_amap(smi):
     return list(map(int, re.findall(r"(?<=:)\d+", smi)))
 
 
-def make_multiple_randoms_single(x, random_times):
+def _normalize_random_seed(seed):
+    if seed is None:
+        return None
+    normalized = int(seed) % 0xFFFFFFFF
+    return normalized or 1
+
+
+def make_multiple_randoms_single(x, random_times, seed=None):
     mol = Chem.MolFromSmiles(x)
     if mol is None:
         raise ValueError(f'Invalid Smiles {x} Given')
+    if random_times <= 0:
+        raise ValueError('random_times must be positive')
     out_answer = [Chem.MolToSmiles(mol)]
-    out_answer.extend([
-        Chem.MolToSmiles(mol, doRandom=True)
-        for x in range(random_times - 1)
-    ])
+    if seed is None:
+        out_answer.extend([
+            Chem.MolToSmiles(mol, doRandom=True)
+            for _ in range(random_times - 1)
+        ])
+    elif random_times > 1:
+        out_answer.extend(Chem.MolToRandomSmilesVect(
+            mol,
+            random_times - 1,
+            randomSeed=_normalize_random_seed(seed),
+        ))
     return out_answer
 
 
-def make_multiple_randoms(x, random_times):
+def make_multiple_randoms(x, random_times, seed=None):
     xs, out_answer = x.split('.'), []
-    xs_aug = [make_multiple_randoms_single(t, random_times) for t in xs]
+    xs_aug = [
+        make_multiple_randoms_single(
+            component,
+            random_times,
+            seed=None if seed is None else seed + component_index * 1000003,
+        )
+        for component_index, component in enumerate(xs)
+    ]
+    rng = random if seed is None else random.Random(seed)
     for p in range(random_times):
         this_line = [t[p] for t in xs_aug]
-        random.shuffle(this_line)
+        rng.shuffle(this_line)
         out_answer.append('.'.join(this_line))
     return out_answer

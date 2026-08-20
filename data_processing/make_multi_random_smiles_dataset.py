@@ -2,12 +2,7 @@ import argparse
 import json
 import multiprocessing as mp
 import os
-import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 from utils.chemistry_parse import (
     make_multiple_randoms,
@@ -17,14 +12,19 @@ from utils.data_utils import load_moles
 
 
 def _augment_one(args):
-    smi, n_aug = args
+    smi, n_aug, seed = args
     if "." in smi:
-        return make_multiple_randoms(smi, n_aug)
-    return make_multiple_randoms_single(smi, n_aug)
+        return make_multiple_randoms(smi, n_aug, seed=seed)
+    return make_multiple_randoms_single(smi, n_aug, seed=seed)
 
 
-def main():
-    parser = argparse.ArgumentParser("Build multi-randomized smiles dataset")
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Build a deterministic multi-randomized SMILES JSON corpus from "
+            "a canonicalized reaction CSV."
+        )
+    )
     parser.add_argument(
         "--data_path",
         required=True,
@@ -49,28 +49,65 @@ def main():
         type=int,
         help="number of multiprocessing workers",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--seed",
+        default=2026,
+        type=int,
+        help="base seed for deterministic SMILES randomization",
+    )
+    return parser
 
-    if args.n_aug <= 0:
+
+def build_augmented_smiles(data_path, n_aug=20, n_proc=4, seed=2026):
+    if n_aug <= 0:
         raise ValueError("n_aug must be positive")
-    if args.n_proc <= 0:
+    if n_proc <= 0:
         raise ValueError("n_proc must be positive")
 
-    moles, reacts = load_moles(args.data_path, part=None, verbose=True)
+    moles, reacts = load_moles(data_path, part=None, verbose=True)
     all_smiles = moles + reacts
-    tasks = [(x, args.n_aug) for x in all_smiles]
+    tasks = [
+        (smi, n_aug, seed + index * 1000003)
+        for index, smi in enumerate(all_smiles)
+    ]
+
+    if n_proc == 1:
+        groups = map(_augment_one, tasks)
+        return [smi for group in groups for smi in group]
 
     augmented = []
-    with mp.Pool(processes=args.n_proc) as pool:
-        for aug_res in pool.imap_unordered(_augment_one, tasks):
+    with mp.Pool(processes=n_proc) as pool:
+        for aug_res in pool.imap(_augment_one, tasks):
             augmented.extend(aug_res)
+    return augmented
 
-    output_dir = os.path.dirname(args.output_path)
-    if output_dir != "":
-        os.makedirs(output_dir, exist_ok=True)
-    with open(args.output_path, "w") as fout:
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.n_aug <= 0:
+        parser.error("--n_aug must be positive")
+    if args.n_proc <= 0:
+        parser.error("--n_proc must be positive")
+
+    augmented = build_augmented_smiles(
+        args.data_path,
+        n_aug=args.n_aug,
+        n_proc=args.n_proc,
+        seed=args.seed,
+    )
+
+    output_path = Path(args.output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_suffix(output_path.suffix + ".tmp")
+    with temporary_path.open("w") as fout:
         json.dump(augmented, fout, indent=2)
+    os.replace(temporary_path, output_path)
+    print(f"[INFO] SMILES: {len(augmented)}")
+    print(f"[INFO] saved: {output_path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

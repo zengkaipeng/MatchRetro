@@ -20,9 +20,28 @@ bash scripts/examples/uspto_50k/inference.sh
 
 The scripts use `torchrun --standalone` and do not depend on Slurm, a site-specific GPU variable, an RDKit source-tree environment, or a package installation of this repository. Run them from the repository root or let the scripts change to it automatically.
 
+## Data preparation
+
+The public preparation commands are Python modules. They expect canonicalized CSV files with a `reactants>reagents>production` column and write flat JSON lists of randomized SMILES plus a tokenizer JSON:
+
+```bash
+python -m data_processing.make_multi_random_smiles_dataset --help
+python -m data_processing.generate_tokens --help
+```
+
+The complete USPTO-50K launcher resolves the repository root automatically and prepares train, validation, and test corpora followed by the tokenizer:
+
+```bash
+bash scripts/examples/uspto_50k/prepare_data.sh
+```
+
+By default it reads `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, writes `processed_data/uspto-50k/cano_{train,val,test}_20x.json`, and creates `processed_data/uspto-50k/50k_tokens.json`. Set `DATA_ROOT`, `PROCESSED_ROOT`, `N_AUG`, `N_PROC`, or `SEED` to change those values. Randomized SMILES and output ordering are deterministic for a fixed seed and software environment. Canonical SMILES themselves remain defined by the RDKit version used to prepare the canonicalized CSV files.
+
+The historical USPTO-50K tokenizer uses symbol-only `token_to_symbols` values. The current loader normalizes those values to `(symbol, 0)` so that the released non-isotope data remains compatible with isotope-aware MatchRetro code. Newly generated tokenizer JSON records `[symbol, isotope]` entries. The launcher passes `MAX_RING_NUMBER=10` to preserve the historical USPTO-50K ring-token range; larger datasets may select another explicit maximum.
+
 ## Data and configuration variables
 
-The example expects `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, `processed_data/uspto-50k/cano_val_20x.json`, and `processed_data/uspto-50k/50k_tokens.json`. These data files are not included in the code checkout, so set `DATA_ROOT`, `PROCESSED_ROOT`, `TRAIN_DATA_PATH`, `VALID_DATA_PATH`, and `TOKEN_PATH` when they are stored elsewhere.
+The training example expects `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, `processed_data/uspto-50k/cano_val_20x.json`, and `processed_data/uspto-50k/50k_tokens.json`. Large data files are distributed separately from the code checkout, so set `DATA_ROOT`, `PROCESSED_ROOT`, `TRAIN_DATA_PATH`, `VALID_DATA_PATH`, and `TOKEN_PATH` when they are stored elsewhere.
 
 Both variants use `configs/model_arch/uspto_50k.json` and the shared `configs/ema/uspto_50k.json` schedule. The architecture JSON records the shared backbone only. `NUM_CLASS=0` selects class-unknown mode, while `NUM_CLASS=11` prepares the class-token vocabulary in Stage I and activates the 11-class embeddings in Stage II and inference.
 
