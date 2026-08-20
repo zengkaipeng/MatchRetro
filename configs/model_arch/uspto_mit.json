@@ -1,0 +1,11 @@
+{
+    "model": "gat",
+    "encoder_layer": 8,
+    "decoder_layer": 8,
+    "dim": 768,
+    "n_heads": 12,
+    "dropout": 0.1,
+    "negative_slope": 0.2,
+    "with_local_pe": true,
+    "max_len": 512
+}

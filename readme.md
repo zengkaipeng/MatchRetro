@@ -11,14 +11,14 @@ Both implementations provide Stage-I graph-to-SMILES training, Stage-II retrosyn
 
 ## Published Data
 
-Datasets and model assets are identified by explicit variant names so that the dataset, tokenizer, architecture, EMA schedule, and checkpoint can be matched unambiguously. USPTO-50K class-known and class-unknown runs share the same architecture and EMA files:
+Datasets and model assets are identified by explicit variant names so that the dataset, tokenizer, architecture, EMA schedule, and checkpoint can be matched unambiguously. Architecture and EMA configurations are provided for USPTO-50K, USPTO-FULL, and USPTO-MIT under `configs/model_arch/` and `configs/ema/`. USPTO-50K class-known and class-unknown runs share the same files:
 
 ```text
 configs/model_arch/uspto_50k.json
 configs/ema/uspto_50k.json
 ```
 
-Use `--num_class 0` for the `uspto_50k_class_unknown` variant and `--num_class 11` for the `uspto_50k_class_known` variant. Stage I uses this value to construct a Stage-II-compatible tokenizer while keeping class embeddings disabled; Stage II and inference use the same value to activate class conditioning. As dataset, tokenizer, checkpoint, and additional configuration bundles are added, this section will link each matched bundle and its usage command. Do not combine files from different variants unless the corresponding manifest says that they are compatible.
+Use `--num_class 0` for the `uspto_50k_class_unknown` variant and `--num_class 11` for the `uspto_50k_class_known` variant. Stage I uses this value to construct a Stage-II-compatible tokenizer while keeping class embeddings disabled; Stage II and inference use the same value to activate class conditioning. As dataset, tokenizer, and checkpoint bundles are added, this section will link each matched bundle and its usage command. Do not combine files from different variants unless the corresponding manifest says that they are compatible.
 
 ## Environment Setup
 
