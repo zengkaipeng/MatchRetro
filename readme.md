@@ -139,7 +139,7 @@ The complete single-node USPTO-50K example runs MatchRetro Stage I and Stage II 
 bash scripts/examples/uspto_50k/train.sh
 ```
 
-Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. For another machine, set `NPROC_PER_NODE` to the available GPU count, reduce `STAGE1_BS` and `STAGE2_BS` as needed, and increase `STAGE1_GRAD_ACCUM_STEPS` and `STAGE2_GRAD_ACCUM_STEPS` when preserving the effective batch size. See the [Training guide](docs/training.md#gpu-count-and-memory) for the hardware guidance and remaining customization variables.
+Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. For another machine, set `NPROC_PER_NODE` to the available GPU count, reduce `STAGE1_BS` and `STAGE2_BS` as needed, and increase `STAGE1_GRAD_ACCUM_STEPS` and `STAGE2_GRAD_ACCUM_STEPS` when preserving the effective batch size. See the [Training guide](docs/training.md#hardware-configuration) for the hardware guidance and remaining customization variables.
 
 ### UAlign
 
@@ -163,7 +163,7 @@ The complete USPTO-50K example runs canonical inference (`aug_time=1`) and 20-vi
 bash scripts/examples/uspto_50k/inference.sh
 ```
 
-Use the same `NUM_CLASS` value used for training. Set `CHECKPOINT`, `TOKEN_CKPT`, `DATA_ROOT`, `DEVICE`, and the other variables documented in the [Training guide](docs/training.md) when using a different bundle or machine.
+Use the same `NUM_CLASS` value used for training. Set `CHECKPOINT`, `TOKEN_CKPT`, `DATA_ROOT`, `DEVICE`, and the other variables documented in the [Inference and evaluation guide](docs/inference_and_evaluation.md) when using a different bundle or machine.
 
 Replace the data, checkpoint, and tokenizer paths with files from one matching published bundle. To run the reproduced baseline, use `--model_type ualign` with its matching model architecture, tokenizer, and checkpoint; MatchRetro-specific `--beam_token` and `--beam_match` settings are then ignored.
 
@@ -192,13 +192,13 @@ python -m evaluation.directory \
   --top_k 1 3 5 10
 ```
 
-The directory must contain only the JSON shards from one inference run. Do not mix seeds, inference profiles, or auxiliary JSON files in it. The [Training and inference guide](docs/training.md#top-k-accuracy) documents the input contract and additional options.
+The directory must contain only the JSON shards from one inference run. Do not mix seeds, inference profiles, or auxiliary JSON files in it. The [Inference and evaluation guide](docs/inference_and_evaluation.md#top-k-accuracy) documents the input contract and additional options.
 
 ### Round-trip accuracy
 
 Round-trip evaluation has three stages: prepare `index.json` and Molecular Transformer `src.txt` in the MatchRetro environment, run the [Molecular Transformer](https://github.com/pschwllr/MolecularTransformer) forward model in its legacy environment, and return to the MatchRetro environment for scoring. The environment boundary is important because preprocessing and scoring depend on RDKit 2024.09.2 parsing and canonicalization, whereas the Molecular Transformer environment contains an older RDKit whose behavior can change which predictions are considered valid or equivalent.
 
-Use the stereochemistry-aware averaged checkpoint `STEREO_mixed_augm_model_average_20.pt`. The exact preparation, environment switching, forward-model parameters, beam behavior, and scoring commands are provided in the [Training and inference guide](docs/training.md#round-trip-accuracy).
+Use the stereochemistry-aware averaged checkpoint `STEREO_mixed_augm_model_average_20.pt`. The exact preparation, environment switching, forward-model parameters, beam behavior, and scoring commands are provided in the [Inference and evaluation guide](docs/inference_and_evaluation.md#round-trip-accuracy).
 
 ### Single-product beam-search inference
 
@@ -216,6 +216,6 @@ python -m inference.beam_single --help
 python -m inference.greedy_dataset --help
 ```
 
-Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output structure and detailed options are documented in the [Training and inference guide](docs/training.md#single-product-and-greedy-inference).
+Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output structure and detailed options are documented in the [Inference and evaluation guide](docs/inference_and_evaluation.md#single-product-and-greedy-inference).
 
 The root `answer` field contains the output records; within each record, `prediction.answer` is the greedy prediction and the record-level `answer` is the reference from the input file. Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.

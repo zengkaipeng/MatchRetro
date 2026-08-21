@@ -6,7 +6,7 @@ MatchRetro runs on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6
 bash scripts/env/setup_environment.sh [options]
 ```
 
-The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. This guide is the detailed reference for full-environment options, package installation, and verification. See the main [README](../readme.md#environment-setup) for the quick start, [Modified RDKit build](modified_rdkit_build.md) for standalone RDKit compilation, and [Training and inference](training.md) for model workflows.
+The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. This guide is the detailed reference for full-environment options, package installation, and verification. See the main [README](../readme.md#environment-setup) for the quick start, [Modified RDKit build](modified_rdkit_build.md) for standalone RDKit compilation, [Training](training.md) for model fitting, and [Inference and evaluation](inference_and_evaluation.md) for prediction and metrics.
 
 ## 1. Choose an RDKit profile
 

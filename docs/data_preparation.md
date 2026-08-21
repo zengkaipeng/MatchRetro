@@ -8,6 +8,8 @@ Obtain the raw USPTO datasets by following the procedure in the [UAlign paper](h
 
 ## 1. Prepare the reaction splits
 
+### USPTO-50K and USPTO-FULL
+
 For USPTO-50K and USPTO-FULL, run the shared cleaner once for each raw CSV split:
 
 ```bash
@@ -17,11 +19,11 @@ python -m data_processing.clear_uspto_full_and_50k \
 ```
 
 - `--input_csv`: one raw train, validation, or test CSV.
-- `--output_dir`: directory for `canonicalized_<input-filename>` and the invalid-reaction audit files.
-- `--workers`: worker-process count; the default is the available CPU count minus one, with a minimum of 1.
-- `--chunk-size`: number of CSV rows submitted in each worker task; the default is 2000.
+- `--output_dir`: directory for `canonicalized_<input-filename>` and the corresponding `invalid_<input-stem>/` audit directory.
 
 The cleaner validates mapped reactions and retains accepted CSV rows unchanged.
+
+### USPTO-MIT
 
 For USPTO-MIT, place `train.txt`, `valid.txt`, and `test.txt` in one directory and prepare all three splits together:
 
@@ -32,16 +34,14 @@ python -m data_processing.clear_uspto_mit \
 ```
 
 - `--input_folder`: directory containing `train.txt`, `valid.txt`, and `test.txt`.
-- `--output_dir`: directory for `canonicalized_raw_{train,val,test}.csv` and the audit JSON files.
-- `--single_product_only`: optional filter that produces `uspto-mit-wo-multiple-prod`; without it, the cleaner retains both single- and multiple-component products for `uspto-mit-with-multiple-prod`.
-- `--workers`: worker-process count; the default is the available CPU count minus one, with a minimum of 1.
-- `--chunk-size`: number of raw lines submitted in each worker task; the default is 2000.
+- `--output_dir`: directory for `canonicalized_raw_{train,val,test}.csv`, `invalid_{train,val,test}.json`, and `canonicalize_mit_summary.json`.
+- `--single_product_only`: exclude reactions whose product SMILES contains multiple dot-separated components and produce `uspto-mit-wo-multiple-prod`; omit it to retain both single- and multiple-component products for `uspto-mit-with-multiple-prod`.
 
-The USPTO-MIT cleaner converts the raw text splits into the common CSV schema, assigns new atom-map numbers to non-product reactant atoms, and removes reactant components with no mapped atoms in the product. The single-product option follows UAlign's filtering rule and excludes reactions whose product SMILES contains multiple dot-separated molecular components.
+The cleaner converts the raw text splits into the common CSV schema, assigns atom-map numbers to non-product reactant atoms, and removes reactant components unrelated to the product. The audit JSON files record rejection counts and representative examples.
 
-Each MIT split produces an audit JSON containing rejection counts and representative examples. With `--single_product_only`, multiple-product rejections are recorded under `multiple_product_molecules`; the combined summary records the setting and per-split counts.
+### Shared execution options
 
-Both cleaners treat `--output_dir` as a directory. The word `raw` in historical output names such as `canonicalized_raw_train.csv` does not indicate an untouched dataset; these files are MatchRetro-processed outputs.
+Both cleaners accept `--workers` and `--chunk-size`. The worker count defaults to the available CPU count minus one, with a minimum of 1. `--chunk-size` controls the number of input records grouped into each multiprocessing task and defaults to 2000; one record is a CSV row for USPTO-50K/FULL or a non-empty raw text line for USPTO-MIT. In both commands, `--output_dir` is a directory rather than an output filename. The word `raw` in historical names such as `canonicalized_raw_train.csv` does not indicate an untouched dataset; these are MatchRetro-processed outputs.
 
 ## 2. Generate randomized SMILES
 
@@ -58,11 +58,11 @@ python -m data_processing.make_multi_random_smiles_dataset \
 
 - `--data_path`: one prepared reaction CSV with a `reactants>reagents>production` column.
 - `--output_path`: destination JSON for this split.
-- `--n_aug`: SMILES views per reaction; use 20 for USPTO-50K, 5 for USPTO-FULL, and 10 for USPTO-MIT.
+- `--n_aug`: SMILES views per reaction. To reproduce the reported experiments, use 20 for USPTO-50K, 5 for USPTO-FULL, and 10 for USPTO-MIT; other experiments may use any positive value.
 - `--n_proc`: worker-process count for molecule loading and SMILES generation.
 - `--seed`: base seed for reproducible randomization and output ordering.
 
-Only the augmented validation JSON is read during training. The train and test JSON files are also generated because all three splits contribute to vocabulary coverage. Randomized SMILES and output ordering are deterministic for a fixed seed and software environment; canonical SMILES remain defined by the RDKit version used to prepare the CSV files.
+Only the augmented validation JSON is read during training. The train and test JSON files are also generated because all three splits contribute to vocabulary coverage. Randomized SMILES generation and output ordering are deterministic for a fixed seed.
 
 ## 3. Build the token vocabulary
 
@@ -74,14 +74,14 @@ python -m data_processing.generate_tokens \
                PROCESSED_DATA_DIR/cano_val_Nx.json \
                PROCESSED_DATA_DIR/cano_test_Nx.json \
   --output_json PROCESSED_DATA_DIR/tokens.json \
-  --max_ring_number 10
+  --max_ring_number 19
 ```
 
 - `--input_json`: one or more randomized-SMILES JSON files; use all three splits for vocabulary coverage.
 - `--output_json`: destination vocabulary-table JSON.
-- `--max_ring_number`: pre-add every ring-closure token through this number. Use 10 for USPTO-50K; this covers its released vocabulary, while higher ring tokens occurring in the input are retained automatically.
+- `--max_ring_number`: pre-add every ring-closure token through this number; the default is 19, and higher ring tokens occurring in the input are retained automatically. For USPTO-50K, 10 is sufficient to reproduce the released vocabulary and is used by the example launcher.
 
-The historical USPTO-50K vocabulary JSON stores symbol-only `token_to_symbols` values. The current loader normalizes them to `(symbol, 0)` so the released non-isotope data remains compatible with isotope-aware MatchRetro code. Newly generated vocabulary JSON files store `[symbol, isotope]` entries. Always use a serialized tokenizer and checkpoint produced from the same vocabulary.
+The released USPTO-50K vocabulary JSON uses the earlier symbol-only `token_to_symbols` format. The current loader normalizes these entries to `(symbol, 0)`, preserving compatibility with the isotope-aware implementation. Newly generated vocabulary JSON files use `[symbol, isotope]` entries. Always use a serialized tokenizer and checkpoint produced from the same vocabulary.
 
 ## 4. USPTO-50K example
 
@@ -96,5 +96,3 @@ The launcher reads `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, writ
 ## Prepared release data
 
 Ready-to-use CSV, randomized-SMILES JSON, and vocabulary JSON files are available through [Published Data](../readme.md#published-data). Select every prepared file from the same dataset variant. For inference with a released model, also keep the serialized `token.pkl`, architecture, EMA configuration, and checkpoint matched to that variant.
-
-Run any module with `--help` for its complete command-line interface.
