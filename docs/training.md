@@ -35,7 +35,7 @@ The complete USPTO-50K launcher resolves the repository root automatically and p
 bash scripts/examples/uspto_50k/prepare_data.sh
 ```
 
-By default it reads `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, writes `processed_data/uspto-50k/cano_{train,val,test}_20x.json`, and creates `processed_data/uspto-50k/50k_tokens.json`. Set `DATA_ROOT`, `PROCESSED_ROOT`, `N_AUG`, `N_PROC`, or `SEED` to change those values. Randomized SMILES and output ordering are deterministic for a fixed seed and software environment. Canonical SMILES themselves remain defined by the RDKit version used to prepare the canonicalized CSV files.
+By default it reads `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, writes `processed_data/uspto-50k/cano_{train,val,test}_20x.json`, and creates `processed_data/uspto-50k/50k_tokens.json`. Set `DATA_ROOT`, `PROCESSED_ROOT`, `N_AUG`, `N_PROC`, or `SEED` to change those values. `N_PROC` controls both chunked molecule loading and randomized-SMILES generation. Randomized SMILES and output ordering are deterministic for a fixed seed and software environment. Canonical SMILES themselves remain defined by the RDKit version used to prepare the canonicalized CSV files.
 
 The historical USPTO-50K tokenizer uses symbol-only `token_to_symbols` values. The current loader normalizes those values to `(symbol, 0)` so that the released non-isotope data remains compatible with isotope-aware MatchRetro code. Newly generated tokenizer JSON records `[symbol, isotope]` entries. The launcher passes `MAX_RING_NUMBER=10` to preserve the historical USPTO-50K ring-token range; larger datasets may select another explicit maximum.
 
