@@ -384,11 +384,13 @@ def build_parser():
         description="Filter invalid USPTO-full or USPTO-50k reaction csv files."
     )
     parser.add_argument(
-        "input_csv",
+        "--input_csv",
+        required=True,
         help="Path to a single input csv file.",
     )
     parser.add_argument(
-        "output_dir",
+        "--output_dir",
+        required=True,
         help="Directory to store canonicalized_{fname} and invalid_{stem}/.",
     )
     parser.add_argument(

@@ -2,10 +2,11 @@
 Filter USPTO-MIT reaction data with multiprocessing.
 
 Compared with the legacy MIT preprocessing, this version:
-1. keeps the original input/output interface (--dir, --output_dir)
+1. reads train.txt, valid.txt, and test.txt from one input directory
 2. does not remap by product canonical atom order
 3. still assigns missing/non-product reactant atom-maps above product max map
 4. validates reactions with the current MIT datacheck rules
+5. optionally reproduces the single-product-only UAlign dataset variant
 """
 
 import argparse
@@ -14,6 +15,7 @@ import json
 import multiprocessing as mp
 import time
 from collections import Counter, defaultdict
+from functools import partial
 from pathlib import Path
 
 from rdkit import Chem, RDLogger
@@ -21,6 +23,7 @@ from rdkit import Chem, RDLogger
 
 REACTION_COL = "reactants>reagents>production"
 CATEGORY_ORDER = [
+    "multiple_product_molecules",
     "same_react_prod",
     "small_product_heavy_atoms",
     "product_missing_atom_map",
@@ -72,6 +75,13 @@ def extract_reaction_from_line(line):
     if not tokens:
         return None
     return tokens[0].strip()
+
+
+def has_multiple_product_molecules(reaction):
+    if reaction.count(">>") != 1:
+        return False
+    _, product = reaction.split(">>")
+    return "." in product
 
 
 def add_all_amap_global(rxn_smi):
@@ -221,7 +231,7 @@ def analyze_reaction(reaction):
     return invalids
 
 
-def process_chunk(chunk):
+def process_chunk(chunk, single_product_only=False):
     disable_rdkit_log()
     valid_reactions = []
     stats = Counter()
@@ -235,6 +245,22 @@ def process_chunk(chunk):
             if len(invalid_examples["invalid_reaction_format"]) < 20:
                 invalid_examples["invalid_reaction_format"].append(
                     {"line_number": row["line_number"], "reason": "empty_or_no_token"}
+                )
+            continue
+
+        if single_product_only and has_multiple_product_molecules(reaction):
+            category = "multiple_product_molecules"
+            stats["invalid_unique"] += 1
+            stats[category] += 1
+            if len(invalid_examples[category]) < 20:
+                invalid_examples[category].append(
+                    {
+                        "line_number": row["line_number"],
+                        "reaction": reaction,
+                        "details": {
+                            "reason": "product contains multiple molecular components"
+                        },
+                    }
                 )
             continue
 
@@ -299,7 +325,25 @@ def merge_invalid_examples(target, incoming):
             target[category].extend(incoming[category][:room])
 
 
-def run_part(input_txt, output_csv, workers, chunk_size, id_marker):
+def sanitize_stats(stats):
+    summary = {
+        "total": int(stats.get("total", 0)),
+        "valid": int(stats.get("valid", 0)),
+        "invalid_unique": int(stats.get("invalid_unique", 0)),
+    }
+    for category in ALL_CATEGORY_ORDER:
+        summary[category] = int(stats.get(category, 0))
+    return summary
+
+
+def run_part(
+    input_txt,
+    output_csv,
+    workers,
+    chunk_size,
+    id_marker,
+    single_product_only=False,
+):
     stats_total = Counter()
     invalid_examples_total = {category: [] for category in ALL_CATEGORY_ORDER}
     start_time = time.time()
@@ -312,11 +356,15 @@ def run_part(input_txt, output_csv, workers, chunk_size, id_marker):
         writer.writeheader()
 
         chunks = chunked_lines(input_txt, chunk_size)
+        process_worker = partial(
+            process_chunk,
+            single_product_only=single_product_only,
+        )
         if workers == 1:
-            iterator = map(process_chunk, chunks)
+            iterator = map(process_worker, chunks)
         else:
             with mp.Pool(processes=workers, initializer=disable_rdkit_log) as pool:
-                iterator = pool.imap(process_chunk, chunks)
+                iterator = pool.imap(process_worker, chunks)
 
                 for chunk_result in iterator:
                     stats_total.update(chunk_result["stats"])
@@ -339,7 +387,7 @@ def run_part(input_txt, output_csv, workers, chunk_size, id_marker):
                         f"valid={stats_total.get('valid', 0)} elapsed_sec={elapsed:.1f}",
                         flush=True,
                     )
-                return id_marker, dict(stats_total), invalid_examples_total
+                return id_marker, sanitize_stats(stats_total), invalid_examples_total
 
         for chunk_result in iterator:
             stats_total.update(chunk_result["stats"])
@@ -363,7 +411,7 @@ def run_part(input_txt, output_csv, workers, chunk_size, id_marker):
                 flush=True,
             )
 
-    return id_marker, dict(stats_total), invalid_examples_total
+    return id_marker, sanitize_stats(stats_total), invalid_examples_total
 
 
 def build_parser():
@@ -392,6 +440,14 @@ def build_parser():
         default=2000,
         help="Number of raw lines per multiprocessing task.",
     )
+    parser.add_argument(
+        "--single_product_only",
+        action="store_true",
+        help=(
+            "exclude reactions whose product contains multiple molecular "
+            "components, reproducing the UAlign-style single-product variant"
+        ),
+    )
     return parser
 
 
@@ -419,6 +475,7 @@ def main(argv=None):
             workers=args.workers,
             chunk_size=args.chunk_size,
             id_marker=id_marker,
+            single_product_only=args.single_product_only,
         )
         invalid_json = output_dir / f"invalid_{out_suffix}.json"
         invalid_json.write_text(
@@ -426,6 +483,7 @@ def main(argv=None):
                 {
                     "part": part_name,
                     "input_file": str(input_txt),
+                    "single_product_only": args.single_product_only,
                     "stats": part_stats,
                     "invalid_examples": part_examples,
                 },
@@ -439,6 +497,7 @@ def main(argv=None):
             "input_file": str(input_txt),
             "output_file": str(output_csv),
             "invalid_file": str(invalid_json),
+            "single_product_only": args.single_product_only,
             "stats": part_stats,
         }
         print(f"[INFO] finished part={part_name} output={output_csv}")
@@ -453,6 +512,7 @@ def main(argv=None):
                 "output_dir": str(output_dir),
                 "workers": args.workers,
                 "chunk_size": args.chunk_size,
+                "single_product_only": args.single_product_only,
                 "total_ids": id_marker,
                 "parts": all_part_summary,
             },

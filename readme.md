@@ -109,20 +109,21 @@ Do not combine files from different variants unless the corresponding manifest s
 
 ## Data Preparation
 
-Obtain the raw USPTO datasets by following the procedure in the [UAlign paper](https://link.springer.com/article/10.1186/s13321-024-00877-2) or downloading the raw files from [UAlign's published data](https://drive.google.com/drive/folders/1hADgJ_Sga7xVao73ChlQy74bieS-5kYX?usp=drive_link), as linked from its [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn). MatchRetro starts from these raw files and applies its own cleaning, canonicalization, randomized-SMILES generation, and token-vocabulary construction; UAlign-processed artifacts should not be substituted because the two preprocessing workflows differ.
+Obtain the raw USPTO datasets by following the procedure in the [UAlign paper](https://link.springer.com/article/10.1186/s13321-024-00877-2) or downloading the raw files from [UAlign's published data](https://drive.google.com/drive/folders/1hADgJ_Sga7xVao73ChlQy74bieS-5kYX?usp=drive_link). MatchRetro then applies its own dataset-specific workflow:
 
-The MatchRetro pipeline first cleans and canonicalizes the raw reactions. From the repository root, process each USPTO-50K or USPTO-FULL CSV split with the shared cleaner, or process all three USPTO-MIT text splits together:
-
-```bash
-python -m data_processing.clear_uspto_full_and_50k RAW_SPLIT.csv OUTPUT_DIR
-python -m data_processing.clear_uspto_mit --input_folder RAW_MIT_DIR --output_dir OUTPUT_DIR
+```text
+raw USPTO data -> prepared reaction CSVs -> randomized-SMILES JSONs -> token-vocabulary JSON
 ```
 
-These commands write the `canonicalized_*` CSV files consumed by the remaining preparation steps. Despite the historical `canonicalized_raw_*` filenames used by the workflow, these files are processed outputs rather than the original raw datasets.
+The complete [Data preparation guide](docs/data_preparation.md) provides the USPTO-50K, USPTO-FULL, and USPTO-MIT cleaning commands, concise argument descriptions, augmentation settings, vocabulary construction, output conventions, and MIT single-product option.
 
-For each train, validation, and test split, run `python -m data_processing.make_multi_random_smiles_dataset` to create `cano_<split>_<N>x.json`, then pass all three JSON files to `python -m data_processing.generate_tokens` to build the token-vocabulary JSON. Use `N=20` for USPTO-50K, `N=5` for USPTO-FULL, and `N=10` for USPTO-MIT. Only the augmented validation JSON is used during training; the train and test augmented JSON files are generated solely to build a more comprehensive vocabulary, because randomized SMILES can expose syntax tokens such as additional ring-closure tokens. Run either module with `--help` for its complete arguments; the paper provides the detailed preparation procedure.
+The USPTO-50K example uses `data/uspto-50k/` as its default data root. Download `raw_train.csv`, `raw_val.csv`, and `raw_test.csv` into that directory and follow the cleaning step in the [Data preparation guide](docs/data_preparation.md) with `--output_dir data/uspto-50k` to create `canonicalized_raw_{train,val,test}.csv`. Then generate the three augmented corpora and vocabulary with:
 
-Users who do not need to reproduce preprocessing can download the corresponding MatchRetro-generated CSV, augmented JSON, and token-vocabulary JSON files directly from the Google Drive location described in [Published Data](#published-data). Do not combine raw or processed files from different dataset variants.
+```bash
+bash scripts/examples/uspto_50k/prepare_data.sh
+```
+
+Set `DATA_ROOT` when the prepared CSVs are stored elsewhere. Users can also skip the time-consuming data-preparation workflow by downloading the processed data directly from the Google Drive link in [Published Data](#published-data). Keep the data, vocabulary, serialized tokenizer, configurations, and checkpoint within the same published dataset variant.
 
 ## Training
 
@@ -132,17 +133,17 @@ End-to-end workflow examples are located under `scripts/examples/`. Run training
 
 ### MatchRetro
 
-The complete single-node USPTO-50K example runs MatchRetro Stage I and Stage II with one shared seed. It defaults to the class-unknown variant:
+The complete single-node USPTO-50K example runs MatchRetro Stage I and Stage II with one shared seed. Its unchanged defaults are designed for four 80 GB GPUs, using four training processes and a per-rank batch size of 128 in both stages. Running these defaults with fewer GPUs can cause device errors, while GPUs with less memory can run out of memory. The example defaults to the class-unknown variant:
 
 ```bash
 bash scripts/examples/uspto_50k/train.sh
 ```
 
-Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. Set the documented script variables to adapt the example to another data location or GPU count.
+Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. For another machine, set `NPROC_PER_NODE` to the available GPU count, reduce `STAGE1_BS` and `STAGE2_BS` as needed, and increase `STAGE1_GRAD_ACCUM_STEPS` and `STAGE2_GRAD_ACCUM_STEPS` when preserving the effective batch size. See the [Training guide](docs/training.md#gpu-count-and-memory) for the hardware guidance and remaining customization variables.
 
 ### UAlign
 
-The UAlign baseline has corresponding `training.ualign` modules and its own loss path. Select the dataset, tokenizer, architecture, EMA schedule, and checkpoint from one matching published-data variant; do not substitute UAlign assets in a MatchRetro command. See the [Training guide](docs/training.md) for the module help commands and custom distributed launches.
+UAlign is included as a reproduced baseline with its own model and loss path. Use the local `training.ualign` entry points, but follow the official UAlign [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn) for its dataset-specific architecture and training hyperparameters; the MatchRetro example settings should not be reused for UAlign. See the [Training guide](docs/training.md#ualign-baseline) for the available single-device and distributed commands.
 
 ## Inference and Evaluation
 

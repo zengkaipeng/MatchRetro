@@ -20,44 +20,9 @@ bash scripts/examples/uspto_50k/inference.sh
 
 The scripts use `torchrun --standalone` and do not depend on Slurm, a site-specific GPU variable, an RDKit source-tree environment, or a package installation of this repository. Run them from the repository root or let the scripts change to it automatically.
 
-## Data preparation
+## Prepared data
 
-The preparation workflow starts from raw USPTO datasets obtained either by following the procedure in the UAlign paper or by downloading the raw files from UAlign's published data, as linked in the main [Data Preparation](../readme.md#data-preparation) section. Both routes provide the raw inputs only. MatchRetro then applies its own cleaning, canonicalization, randomized-SMILES generation, and token-vocabulary construction, so UAlign-processed artifacts are not replacements for the files produced below.
-
-For USPTO-50K and USPTO-FULL, run the shared cleaner once for each raw CSV split:
-
-```bash
-python -m data_processing.clear_uspto_full_and_50k RAW_SPLIT.csv OUTPUT_DIR
-```
-
-For USPTO-MIT, place `train.txt`, `valid.txt`, and `test.txt` in one raw-data directory and process the three splits together:
-
-```bash
-python -m data_processing.clear_uspto_mit \
-  --input_folder RAW_MIT_DIR \
-  --output_dir OUTPUT_DIR
-```
-
-The cleaners filter invalid reactions and write the canonicalized CSV files consumed by augmentation. The USPTO-MIT cleaner writes `canonicalized_raw_{train,val,test}.csv`; the USPTO-50K/USPTO-FULL cleaner prefixes each input filename with `canonicalized_`. The word `raw` in historical output names such as `canonicalized_raw_train.csv` does not indicate an untouched raw dataset: these are MatchRetro-processed outputs.
-
-The augmentation and vocabulary commands expect these canonicalized CSV files with a `reactants>reagents>production` column and write flat JSON lists of randomized SMILES plus a token-vocabulary JSON:
-
-```bash
-python -m data_processing.make_multi_random_smiles_dataset --help
-python -m data_processing.generate_tokens --help
-```
-
-The USPTO-50K augmentation/vocabulary launcher resolves the repository root automatically and prepares the train, validation, and test corpora followed by the token-vocabulary JSON from existing canonicalized CSV files:
-
-```bash
-bash scripts/examples/uspto_50k/prepare_data.sh
-```
-
-By default it reads `data/uspto-50k/canonicalized_raw_{train,val,test}.csv`, writes `processed_data/uspto-50k/cano_{train,val,test}_20x.json`, and creates `processed_data/uspto-50k/50k_tokens.json`. Set `DATA_ROOT`, `PROCESSED_ROOT`, `N_AUG`, `N_PROC`, or `SEED` to change those values. `N_PROC` controls both chunked molecule loading and randomized-SMILES generation. Randomized SMILES and output ordering are deterministic for a fixed seed and software environment. Canonical SMILES themselves remain defined by the RDKit version used to prepare the canonicalized CSV files.
-
-Ready-to-use outputs from this MatchRetro pipeline are also distributed through the Google Drive location in [Published Data](../readme.md#published-data). When using those files, select the data and token-vocabulary JSON from the same dataset variant; for inference, also keep the serialized `token.pkl`, configuration, and checkpoint matched to that variant.
-
-The historical USPTO-50K vocabulary JSON uses symbol-only `token_to_symbols` values. The current loader normalizes those values to `(symbol, 0)` when constructing the tokenizer so that the released non-isotope data remains compatible with isotope-aware MatchRetro code. Newly generated vocabulary JSON files record `[symbol, isotope]` entries. The launcher passes `MAX_RING_NUMBER=10` to preserve the historical USPTO-50K vocabulary contract; larger datasets may select another explicit maximum.
+Training consumes MatchRetro-prepared reaction CSVs, an augmented validation JSON, and a token-vocabulary JSON. Follow the [Data preparation guide](data_preparation.md) to reproduce these files from raw USPTO data, or use one matching dataset variant from [Published Data](../readme.md#published-data). Keep the prepared files and resulting tokenizer, configuration, and checkpoint within the same variant.
 
 ## Data and configuration variables
 
@@ -92,7 +57,7 @@ python -m training.ualign.stage1 --help
 python -m training.ualign.stage2 --help
 ```
 
-For distributed training, use `training.ualign.stage1_ddp` or `training.ualign.stage2_ddp` with `torchrun --module`. UAlign uses its own model and loss path, so use an architecture configuration matching the run together with UAlign-produced tokenizers and checkpoints; do not load MatchRetro checkpoints into the UAlign modules. Refer to the official UAlign [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn) for its dataset-specific training hyperparameters.
+For distributed training, use `training.ualign.stage1_ddp` or `training.ualign.stage2_ddp` with `torchrun --module`. UAlign uses its own model and loss path. Follow the official UAlign [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn) for its dataset-specific architecture and training hyperparameters instead of copying values from the MatchRetro example, and use UAlign-produced tokenizers and checkpoints with these modules. MatchRetro checkpoints are not compatible with UAlign.
 
 ## Inference
 
