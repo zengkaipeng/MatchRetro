@@ -44,7 +44,15 @@ The unchanged USPTO-50K example targets one node with four 80 GB GPUs. It defaul
 
 Set `NPROC_PER_NODE` to the available GPU count, reduce `STAGE1_BS` and `STAGE2_BS` as needed, and increase `STAGE1_GRAD_ACCUM_STEPS` and `STAGE2_GRAD_ACCUM_STEPS` when preserving the effective batch size. Memory use also depends on graph size, target length, batch collation, and software versions.
 
-The reported USPTO-MIT and USPTO-FULL experiments used 144 GB NVIDIA H200 GPUs. On an 80 GB GPU, start with approximately half of the reported per-rank batch size for those larger experiments, then adjust batch size and gradient accumulation for the available hardware.
+The following per-GPU batch sizes are recommended starting points for 80 GB GPUs:
+
+| Dataset | Stage-I batch size | Stage-II batch size |
+|---|---:|---:|
+| USPTO-50K | 128 | 128 |
+| USPTO-MIT | 64 | 64 |
+| USPTO-FULL | 16 | 16 |
+
+Adjust the batch size and gradient accumulation for the available hardware while preserving the intended effective batch size.
 
 ## MatchRetro training
 
@@ -60,9 +68,7 @@ Run the class-known variant with:
 NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh
 ```
 
-Stage I and Stage II must use the same `NUM_CLASS`; a mismatched Stage-I tokenizer is rejected before checkpoint loading. Both variants use the shared backbone architecture, while `NUM_CLASS=11` prepares the class-token vocabulary in Stage I and activates the 11-class embeddings in Stage II.
-
-The launcher uses `torchrun --standalone` and does not depend on Slurm, a site-specific GPU variable, an RDKit source-tree environment, or package installation of this repository. It defaults to seed 2026; use `SEED` and the documented `STAGE1_*` or `STAGE2_*` variables to customize the run.
+Stage I and Stage II must use the same `NUM_CLASS`; a mismatched Stage-I tokenizer is rejected before checkpoint loading. Both variants use the shared backbone architecture, while `NUM_CLASS=11` prepares the class-token vocabulary in Stage I and activates the 11-class embeddings in Stage II. The example defaults to seed 2026; use `SEED` and the documented `STAGE1_*` or `STAGE2_*` variables to customize the run.
 
 ## Training outputs
 
@@ -89,4 +95,4 @@ For distributed training, use `training.ualign.stage1_ddp` or `training.ualign.s
 
 ## Relationship to the paper
 
-The paper reports the complete dataset-specific training settings and results for USPTO-50K, USPTO-MIT, and USPTO-FULL. The repository intentionally provides one portable 50K launcher instead of exposing every cluster-specific historical shell script; larger datasets can use the same training modules with smaller per-rank batches, gradient accumulation, and a distributed launcher appropriate to the user's machine.
+For the complete dataset-specific training parameters, please refer to the implementation details in the paper appendix.

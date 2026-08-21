@@ -219,3 +219,7 @@ python -m inference.greedy_dataset --help
 Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output structure and detailed options are documented in the [Inference and evaluation guide](docs/inference_and_evaluation.md#single-product-and-greedy-inference).
 
 The root `answer` field contains the output records; within each record, `prediction.answer` is the greedy prediction and the record-level `answer` is the reference from the input file. Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.
+
+## License
+
+MatchRetro is released under the [MIT License](LICENSE).
