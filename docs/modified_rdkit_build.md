@@ -2,13 +2,11 @@
 
 This guide builds only the MatchRetro-modified RDKit inside an existing Conda environment. Use this path when the full MatchRetro dependency stack is unnecessary, when another pipeline supplies its own packages, or when the target environment intentionally uses different PyTorch, PyG, or Numba versions.
 
-For a complete MatchRetro inference or training environment, use [MatchRetro environment setup](environment_setup.md) instead. Its `modified` profile prepares the build dependencies and invokes the same `scripts/env/build_rdkit.sh` builder automatically.
+For a complete MatchRetro environment, use [MatchRetro environment setup](environment_setup.md) instead. Its `modified` profile prepares the build dependencies and invokes the same `scripts/env/build_rdkit.sh` builder automatically.
 
 ## Scope
 
-`scripts/env/build_rdkit.sh` configures the Python wrappers against the active environment, compiles RDKit, installs it, runs the upstream CTest suite, and performs focused MatchRetro RDKit checks. The supported build profile also enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol. It does not create a Conda environment or install Python, NumPy, PyTorch, PyG, Numba, or the C++ build dependencies.
-
-Numba, PyTorch, and PyG are not RDKit compilation dependencies. They may be selected independently for a downstream pipeline. Python and NumPy are different: the RDKit Python wrappers are compiled against the active environment's Python interpreter and NumPy headers, so rebuild RDKit after moving to an incompatible Python or NumPy ABI.
+`scripts/env/build_rdkit.sh` configures the Python wrappers against the active environment, compiles RDKit, installs it, runs the upstream CTest suite, and performs focused MatchRetro RDKit checks. The supported build profile also enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol. It does not create a Conda environment or install its prerequisites. PyTorch, PyG, and Numba are not RDKit compilation dependencies and may be selected independently; Python and NumPy provide the wrapper ABI, so rebuild RDKit after moving to an incompatible Python or NumPy environment.
 
 Catch2 has a narrower role: it is required to compile and validate RDKit's C++ tests, including the focused `smilesGivenOrderTest`, but it is not loaded by the installed RDKit Python modules during training or inference. The verified builder keeps `RDK_BUILD_CPP_TESTS=ON`, so Catch2 remains a build-and-test prerequisite even though it is not a runtime dependency.
 

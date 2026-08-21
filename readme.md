@@ -9,24 +9,13 @@ MatchRetro predicts reactant SMILES from a product molecular graph. This reposit
 
 Both implementations provide Stage-I graph-to-SMILES training, Stage-II retrosynthesis training, beam decoding, greedy decoding, EMA support, and KV-cached inference.
 
-## Published Data
-
-Datasets and model assets are identified by explicit variant names so that the dataset, tokenizer, architecture, EMA schedule, and checkpoint can be matched unambiguously. Architecture and EMA configurations are provided for USPTO-50K, USPTO-FULL, and USPTO-MIT under `configs/model_arch/` and `configs/ema/`. USPTO-50K class-known and class-unknown runs share the same files:
-
-```text
-configs/model_arch/uspto_50k.json
-configs/ema/uspto_50k.json
-```
-
-Use `--num_class 0` for the `uspto_50k_class_unknown` variant and `--num_class 11` for the `uspto_50k_class_known` variant. Stage I uses this value to construct a Stage-II-compatible tokenizer while keeping class embeddings disabled; Stage II and inference use the same value to activate class conditioning. As dataset, tokenizer, and checkpoint bundles are added, this section will link each matched bundle and its usage command. Do not combine files from different variants unless the corresponding manifest says that they are compatible.
-
 ## Environment Setup
 
-MatchRetro was trained on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The setup script creates either a named Conda environment or a path-based prefix, installs this software stack in stages, and verifies the result. Training and practical inference are GPU workloads; use `--allow-cpu` only for an intentional CPU-only smoke test.
+MatchRetro was trained on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6.1. The `modified` RDKit profile supports all MatchRetro functions, including data preparation, training, inference, and evaluation. The `official` profile supports only inference with released checkpoints and evaluation of released prediction results. Training and practical inference are GPU workloads.
 
 ### Setup
 
-Training and aligned-label construction call `Chem.MolToSmilesGivenOrder` and therefore use the MatchRetro-modified RDKit. The following command shows the complete recommended training setup, including the installation location, RDKit installation mode, PyG acceleration packages, and RDKit build parallelism:
+Create the recommended training environment with:
 
 ```bash
 bash scripts/env/setup_environment.sh \
@@ -37,7 +26,7 @@ bash scripts/env/setup_environment.sh \
   --jobs 8
 ```
 
-If you only want to load already-trained checkpoints for inference, use the `official` profile. It installs official RDKit 2024.09.2 directly from conda-forge and skips the modified-RDKit C++ compilation:
+For inference with released checkpoints and evaluation of released prediction results only, install official RDKit 2024.09.2 directly from conda-forge without compiling the modified package:
 
 ```bash
 bash scripts/env/setup_environment.sh \
@@ -46,139 +35,141 @@ bash scripts/env/setup_environment.sh \
   --pyg-extensions always
 ```
 
-The examples use named environments. Replace `--env-name NAME` with `--env-prefix /path/to/environment` when the environment should live on a particular disk; the names and paths are user-selected examples. The two environment selectors are mutually exclusive. Repository-local prefixes under `envs/` are supported, and that directory is ignored so environments are not accidentally committed.
-
-The environment entry points live under `scripts/env/`, while end-to-end workflow examples live under `scripts/examples/`. The modified build starts from the official RDKit `Release_2024_09` source, applies the tracked [`rdkit_modified/`](rdkit_modified/) overlay, and installs into the selected Conda environment. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required. The compiled PyG operators are recommended for both inference and training, although their speed benefit depends on graph size, batch size, and workload.
-
-These commands show the recommended configurations. For every setup option, including named versus prefix environments, modified-RDKit installation modes, working and source directories, PyG extensions, parallel jobs, and CPU-only verification, see [Environment setup](docs/environment_setup.md). That guide also documents the package order, verification, and troubleshooting paths.
-
-To compile only the modified RDKit inside an existing Conda environment or another pipeline, see [Modified RDKit build](docs/modified_rdkit_build.md). That standalone path does not install PyTorch, PyG, or Numba.
+Replace `--env-name NAME` with `--env-prefix /path/to/environment` to install the environment at a specific location; the two options are mutually exclusive. See [Environment setup](docs/environment_setup.md) for all setup options, verification details, and troubleshooting. To compile only the modified RDKit inside an existing environment or another pipeline, see [Modified RDKit build](docs/modified_rdkit_build.md).
 
 ### Environment verification
 
-After activating an environment, run the verifier for the selected RDKit profile:
-
-```bash
-MATCHRETRO_RDKIT_PROFILE=official bash scripts/env/test_environment.sh
-```
-
-or:
+After activating the environment, run the verifier for the selected profile:
 
 ```bash
 MATCHRETRO_RDKIT_PROFILE=modified bash scripts/env/test_environment.sh
+MATCHRETRO_RDKIT_PROFILE=official bash scripts/env/test_environment.sh
 ```
 
-The verifier checks dependency versions, the selected RDKit profile, CUDA availability, MatchRetro/UAlign imports, and a model-layer forward pass. The modified build additionally runs RDKit's CTest suite and focused traversal/chemical-equivalence tests for `MolToSmilesGivenOrder`. Set `MATCHRETRO_ALLOW_CPU=1` only for an intentional CPU-only check.
+The verifier checks the selected RDKit profile, required Python packages, CUDA availability, and model imports. Setup runs this verification automatically; the command is provided for later checks.
 
-#### Modified RDKit marker
+## Published Data
 
-A correctly installed modified training package reports:
+The processed data, Stage-II checkpoints, and prediction results are available from [Google Drive](https://drive.google.com/drive/folders/1ciZo-QP9UuJ1EYnqulxuIAVvaH3QGOos). The public folder is organized as follows:
 
-```python
-import rdkit
-from rdkit import Chem
-
-assert rdkit.__version__ == "2024.09.2"
-assert rdkit.__matchretro_version__ == "2024.09.2+matchretro.1"
-assert hasattr(Chem, "MolToSmilesGivenOrder")
+```text
+MatchRetro (Google Drive)
+|-- processed_data
+|   |-- uspto-50k
+|   |   |-- canonicalized_raw_{train,val,test}.csv
+|   |   |-- cano_{train,val,test}_20x.json
+|   |   `-- 50k_tokens.json
+|   |-- uspto-full
+|   |   |-- canonicalized_raw_{train,val,test}.csv
+|   |   |-- cano_{train,val,test}_5x.json
+|   |   `-- uspto-full-tokens-iso.json
+|   |-- uspto-mit-with-multiple-prod
+|   |   |-- canonicalized_raw_{train,val,test}.csv
+|   |   |-- cano_10x_{train,val,test}.json
+|   |   `-- uspto-mit.json
+|   `-- uspto-mit-wo-multiple-prod
+|       |-- canonicalized_raw_{train,val,test}.csv
+|       |-- cano_10x_{train,val,test}.json
+|       `-- uspto-mit.json
+|-- checkpoints
+|   |-- uspto-50k-class-unknown/seed-{2026,2027,2028,2029,2030}
+|   |   `-- {model.pth,token.pkl}
+|   |-- uspto-50k-class-known
+|   |   `-- {model.pth,token.pkl}
+|   |-- uspto-full
+|   |   `-- {model.pth,token.pkl}
+|   |-- uspto-mit-with-multiple-prod
+|   |   `-- {model.pth,token.pkl}
+|   `-- uspto-mit-wo-multiple-prod
+|       `-- {model.pth,token.pkl}
+`-- predictions
+    |-- uspto-50k-class-unknown
+    |   |-- aug1_sm20_bt10_ma3/seed-{2026,2027,2028,2029,2030}
+    |   `-- aug20_sm20_bt10_ma3_ensemble/seed-{2026,2027,2028,2029,2030}
+    |-- uspto-50k-class-known
+    |   |-- aug1_sm20_bt10_ma3
+    |   `-- aug20_sm20_bt10_ma3_ensemble
+    |-- uspto-full
+    |   |-- aug1_sm20_bt10_ma3
+    |   `-- aug5_sm20_bt10_ma3_ensemble
+    |-- uspto-mit-with-multiple-prod
+    |   |-- aug1_sm20_bt10_ma3
+    |   `-- aug5_sm20_bt10_ma3_ensemble
+    `-- uspto-mit-wo-multiple-prod
+        |-- aug1_sm20_bt10_ma3
+        `-- aug5_sm20_bt10_ma3_ensemble
 ```
 
-The upstream `rdkit.__version__` is preserved for compatibility; `rdkit.__matchretro_version__` is the explicit MatchRetro patch marker.
+- **Data:** Each `processed_data/` directory contains outputs of the MatchRetro preparation pipeline: canonicalized train/validation/test CSV files, randomized-SMILES JSON files, and a token-vocabulary JSON containing the vocabulary and token-to-atom-symbol table required by the matching workflow. These ready-to-use files are provided as an alternative to reproducing the pipeline from raw USPTO data. The same randomized-SMILES and token-vocabulary JSON files are included under `release_supp/data/` when bundled with the repository release; the two local USPTO-MIT directory names abbreviate `with-multiple-prod` as `with-multi-prod` and `wo-multiple-prod` as `without-multi-prod`.
+- **Checkpoints:** Each checkpoint directory contains the matching Stage-II `model.pth` and `token.pkl` files. Always use the tokenizer, architecture, EMA configuration, and checkpoint from the same dataset variant.
+- **Predictions:** Prediction directories are separated by dataset, model variant, and inference setting. Directory names beginning with `aug1` contain canonical inference results produced with `aug_time=1`. Names beginning with `augN`, where `N > 1`, contain test-time augmentation (TTA) results produced from `N` product-SMILES views. This distinction corresponds directly to the canonical and TTA settings reported in the paper.
+- **USPTO-50K variants:** Class-unknown uses `--num_class 0` and class-known uses `--num_class 11`. They share `configs/model_arch/uspto_50k.json` and `configs/ema/uspto_50k.json`, but their checkpoints and prediction directories remain separate.
+
+Do not combine files from different variants unless the corresponding manifest says that they are compatible.
 
 ## Data Preparation
 
-Obtain the raw USPTO datasets by following the procedure in the [UAlign paper](https://link.springer.com/article/10.1186/s13321-024-00877-2), or use the raw and processed files in [UAlign's published data](https://drive.google.com/drive/folders/1hADgJ_Sga7xVao73ChlQy74bieS-5kYX?usp=drive_link), as linked from its [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn). From the repository root, clean each USPTO-50K or USPTO-FULL CSV split with the shared cleaner, or clean all three USPTO-MIT text splits together:
+Obtain the raw USPTO datasets by following the procedure in the [UAlign paper](https://link.springer.com/article/10.1186/s13321-024-00877-2) or downloading the raw files from [UAlign's published data](https://drive.google.com/drive/folders/1hADgJ_Sga7xVao73ChlQy74bieS-5kYX?usp=drive_link), as linked from its [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn). MatchRetro starts from these raw files and applies its own cleaning, canonicalization, randomized-SMILES generation, and token-vocabulary construction; UAlign-processed artifacts should not be substituted because the two preprocessing workflows differ.
+
+The MatchRetro pipeline first cleans and canonicalizes the raw reactions. From the repository root, process each USPTO-50K or USPTO-FULL CSV split with the shared cleaner, or process all three USPTO-MIT text splits together:
 
 ```bash
 python -m data_processing.clear_uspto_full_and_50k RAW_SPLIT.csv OUTPUT_DIR
 python -m data_processing.clear_uspto_mit --input_folder RAW_MIT_DIR --output_dir OUTPUT_DIR
 ```
 
-These commands write the `canonicalized_*` files consumed by the remaining preparation steps. Matching canonicalized files will also be distributed through MatchRetro's Google Drive; its link will be added to [Published Data](#published-data) with the completed data release.
+These commands write the `canonicalized_*` CSV files consumed by the remaining preparation steps. Despite the historical `canonicalized_raw_*` filenames used by the workflow, these files are processed outputs rather than the original raw datasets.
 
-For each train, validation, and test split, run `python -m data_processing.make_multi_random_smiles_dataset` to create `cano_<split>_<N>x.json`, then pass all three JSON files to `python -m data_processing.generate_tokens`. Use `N=20` for USPTO-50K, `N=5` for USPTO-FULL, and `N=10` for USPTO-MIT. Only the augmented validation JSON is used during training; the train and test augmented JSON files are generated solely to build a more comprehensive tokenizer, because randomized SMILES can expose syntax tokens such as additional ring-closure tokens. Run either module with `--help` for its complete arguments; the paper provides the detailed preparation procedure.
+For each train, validation, and test split, run `python -m data_processing.make_multi_random_smiles_dataset` to create `cano_<split>_<N>x.json`, then pass all three JSON files to `python -m data_processing.generate_tokens` to build the token-vocabulary JSON. Use `N=20` for USPTO-50K, `N=5` for USPTO-FULL, and `N=10` for USPTO-MIT. Only the augmented validation JSON is used during training; the train and test augmented JSON files are generated solely to build a more comprehensive vocabulary, because randomized SMILES can expose syntax tokens such as additional ring-closure tokens. Run either module with `--help` for its complete arguments; the paper provides the detailed preparation procedure.
+
+Users who do not need to reproduce preprocessing can download the corresponding MatchRetro-generated CSV, augmented JSON, and token-vocabulary JSON files directly from the Google Drive location described in [Published Data](#published-data). Do not combine raw or processed files from different dataset variants.
 
 ## Training
 
-Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. The aligned-label construction path is the only part that requires the modified RDKit described above.
+Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. Use the `modified` RDKit profile for training; its `Chem.MolToSmilesGivenOrder` API is specifically required to construct aligned labels.
 
-Run training commands from the repository root. MatchRetro does not require package installation; Python loads the training modules directly from the checkout.
+End-to-end workflow examples are located under `scripts/examples/`. Run training commands from the repository root; MatchRetro does not require package installation because Python loads the training modules directly from the checkout. The complete training options, data/configuration variables, distributed commands, hardware guidance, and greedy-evaluation behavior are documented in the [Training guide](docs/training.md).
 
 ### MatchRetro
 
-```bash
-python -m training.matchretro.stage1 --help
-python -m training.matchretro.stage2 --help
-```
-
-The complete single-node USPTO-50K example runs Stage I and Stage II with one shared seed. It defaults to the class-unknown variant:
+The complete single-node USPTO-50K example runs MatchRetro Stage I and Stage II with one shared seed. It defaults to the class-unknown variant:
 
 ```bash
 bash scripts/examples/uspto_50k/train.sh
 ```
 
-Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. Set `NPROC_PER_NODE`, `DATA_ROOT`, `PROCESSED_ROOT`, `MODEL_ARCH_PATH`, and the other variables documented in [Training](docs/training.md) to adapt the example to your files or GPU count.
+Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. Set the documented script variables to adapt the example to another data location or GPU count.
 
 ### UAlign
 
-```bash
-python -m training.ualign.stage1 --help
-python -m training.ualign.stage2 --help
-```
+The UAlign baseline has corresponding `training.ualign` modules and its own loss path. Select the dataset, tokenizer, architecture, EMA schedule, and checkpoint from one matching published-data variant; do not substitute UAlign assets in a MatchRetro command. See the [Training guide](docs/training.md) for the module help commands and custom distributed launches.
 
-For a custom distributed run, use the corresponding `stage1_ddp` or `stage2_ddp` module with `torchrun --module`. For example:
+## Inference and Evaluation
 
-```bash
-torchrun \
-  --standalone \
-  --nproc-per-node 4 \
-  --module training.matchretro.stage2_ddp \
-  <other required arguments>
-```
-
-Select the dataset, tokenizer, architecture, EMA schedule, and checkpoints from one matching published-data variant. The [Training guide](docs/training.md) explains the public 50K workflow and how the paper relates to the larger USPTO-MIT and USPTO-FULL experiments.
-
-### Stage-II evaluation
-
-The Stage-II trainers use the existing fast, teacher-forced evaluation by default. Add `--use_greedy_eval` when validation and checkpoint selection should instead reflect free-running generation:
-
-```bash
-python -m training.matchretro.stage2 <other required arguments> --use_greedy_eval
-```
-
-This mode greedily decodes one reactant SMILES for each validation product and compares the canonicalized prediction with the canonicalized reference. It reports `canonical_acc` and `valid_smiles_rate`, selects checkpoints by canonical accuracy with validity as the tie-breaker, and stops early only after neither metric has improved within the configured early-stop window. The test split is decoded once after reloading the selected checkpoint.
-
-Greedy evaluation uses KV-cached decoding and retries a batch once without the cache if CUDA runs out of memory. `--eval_bs` controls its validation/test batch size and defaults to the training `--bs`. `--max_len` controls its generation limit and defaults to 500, subject to the model architecture limit. Both arguments are accepted only together with `--use_greedy_eval`. The option is available in the single-GPU and DDP Stage-II trainers for MatchRetro and UAlign. DDP trainers also accept `--silence` to hide progress bars while retaining epoch and final summaries.
-
-## Inference
-
-When the task is limited to loading already-trained checkpoints for inference, no aligned training labels are constructed. In that case, the `official` profile provides the required RDKit runtime directly from conda-forge and avoids compiling the modified C++ package. Use the `modified` profile for workflows that construct aligned labels or train models.
+Both RDKit profiles support inference with released checkpoints and evaluation of released prediction results. If that is the only required workflow, the `official` profile provides the required RDKit runtime directly from conda-forge and avoids C++ compilation; use the `modified` profile for the complete workflow.
 
 ### Batch beam-search inference
 
-`inference.beam_dataset` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output. `evaluation.directory` evaluates one directory of output shards with canonical-SMILES Top-k accuracy.
+`inference.beam_dataset` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output.
 
 ```bash
 python -m inference.beam_dataset --help
-python -m evaluation.directory --help
 ```
 
-Prepare its forward-prediction inputs with `python -m data_processing.prepare_round_input --help`, then run round-trip evaluation with `python -m evaluation.round_trip --help`.
-
-The complete USPTO-50K example runs canonical and 20-view test-time-augmentation inference for one checkpoint:
+The complete USPTO-50K example runs canonical inference (`aug_time=1`) and 20-view test-time augmentation (`aug_time=20`) for one checkpoint:
 
 ```bash
 bash scripts/examples/uspto_50k/inference.sh
 ```
 
-Use the same `NUM_CLASS` value used for training. Set `CHECKPOINT`, `TOKEN_CKPT`, `DATA_ROOT`, `DEVICE`, and the other variables documented in [Training](docs/training.md) when using a different bundle or machine.
+Use the same `NUM_CLASS` value used for training. Set `CHECKPOINT`, `TOKEN_CKPT`, `DATA_ROOT`, `DEVICE`, and the other variables documented in the [Training guide](docs/training.md) when using a different bundle or machine.
 
 Replace the data, checkpoint, and tokenizer paths with files from one matching published bundle. To run the reproduced baseline, use `--model_type ualign` with its matching model architecture, tokenizer, and checkpoint; MatchRetro-specific `--beam_token` and `--beam_match` settings are then ignored.
 
-The augmentation count determines how the beam candidates are combined:
+The augmentation count selects the canonical or TTA inference setting and determines how beam candidates are combined:
 
-- With `--aug_time 1`, the model decodes one canonical product view. Invalid reactant SMILES are removed, chemically equivalent predictions are canonicalized and merged, and the final order follows their accumulated model probabilities from beam search.
-- With `--aug_time N` for `N > 1`, the model decodes the canonical product view plus `N - 1` randomized SMILES views independently. Each branch is canonicalized and deduplicated before the ranked lists are combined. If $c_{n,r}$ is the candidate at one-based rank $r$ in view $n$, its final score is
+- **Canonical inference (`--aug_time 1`):** The model decodes one canonical product view. Invalid reactant SMILES are removed, chemically equivalent predictions are canonicalized and merged, and the final order follows their accumulated model probabilities from beam search.
+- **TTA inference (`--aug_time N`, `N > 1`):** The model decodes the canonical product view plus `N - 1` randomized SMILES views independently. Each branch is canonicalized and deduplicated before the ranked lists are combined. If $c_{n,r}$ is the candidate at one-based rank $r$ in view $n$, its final score is
 
 $$
 \operatorname{Score}(c)=\sum_{n=1}^{N}\sum_{r=1}^{K_n}\frac{\mathbb{I}(c=c_{n,r})}{1+\alpha(r-1)}.
@@ -186,9 +177,27 @@ $$
 
 Contributions are therefore summed across views, so candidates supported near the top of multiple views move upward. `--score_alpha` sets $\alpha$ and defaults to `0.1`.
 
-There is no separate reranking-mode option: `aug_time` selects the rule required for that setting. The JSON score array keeps the historical field name `prediction.logits` for compatibility. For one view it contains log accumulated probabilities; for multiple views it contains the rank-aggregation scores described above.
+There is no separate reranking-mode option: `aug_time` selects the rule required for that setting. The JSON score array keeps the historical field name `prediction.logits` for compatibility. For canonical inference it contains log accumulated probabilities; for TTA inference it contains the rank-aggregation scores described above.
 
 Use the dataset, tokenizer, model configuration, EMA configuration, and checkpoint from one matching bundle in [Published Data](#published-data).
+
+### Top-k accuracy
+
+Calculate canonical-SMILES Top-k accuracy directly from one inference output directory:
+
+```bash
+python -m evaluation.directory \
+  --path <prediction-directory> \
+  --top_k 1 3 5 10
+```
+
+The directory must contain only the JSON shards from one inference run. Do not mix seeds, inference profiles, or auxiliary JSON files in it. The [Training and inference guide](docs/training.md#top-k-accuracy) documents the input contract and additional options.
+
+### Round-trip accuracy
+
+Round-trip evaluation has three stages: prepare `index.json` and Molecular Transformer `src.txt` in the MatchRetro environment, run the [Molecular Transformer](https://github.com/pschwllr/MolecularTransformer) forward model in its legacy environment, and return to the MatchRetro environment for scoring. The environment boundary is important because preprocessing and scoring depend on RDKit 2024.09.2 parsing and canonicalization, whereas the Molecular Transformer environment contains an older RDKit whose behavior can change which predictions are considered valid or equivalent.
+
+Use the stereochemistry-aware averaged checkpoint `STEREO_mixed_augm_model_average_20.pt`. The exact preparation, environment switching, forward-model parameters, beam behavior, and scoring commands are provided in the [Training and inference guide](docs/training.md#round-trip-accuracy).
 
 ### Single-product beam-search inference
 
@@ -206,21 +215,6 @@ python -m inference.beam_single --help
 python -m inference.greedy_dataset --help
 ```
 
-Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output has the following structure:
-
-```json
-{
-  "args": {"...": "..."},
-  "answer": [
-    {
-      "query": "reactants>>product",
-      "idx": 1,
-      "rxn_class": null,
-      "prediction": {"answer": "predicted_reactants"},
-      "answer": "reference_reactants"
-    }
-  ]
-}
-```
+Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output structure and detailed options are documented in the [Training and inference guide](docs/training.md#single-product-and-greedy-inference).
 
 The root `answer` field contains the output records; within each record, `prediction.answer` is the greedy prediction and the record-level `answer` is the reference from the input file. Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.

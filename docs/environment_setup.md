@@ -6,20 +6,18 @@ MatchRetro runs on Linux with Python 3.10, PyTorch 2.3.0, CUDA 12.1, and PyG 2.6
 bash scripts/env/setup_environment.sh [options]
 ```
 
-The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. Environment-only entry points are grouped under `scripts/env/`, while model workflow examples are grouped under `scripts/examples/`. You can use the setup script as-is or follow the installation outline below when adapting the environment to your own server. To compile only the MatchRetro-modified RDKit inside an existing environment, use the separate [modified RDKit build guide](modified_rdkit_build.md).
+The script creates or reuses a Conda environment, installs the packages in a tested order, and checks the result. This guide is the detailed reference for full-environment options, package installation, and verification. See the main [README](../readme.md#environment-setup) for the quick start, [Modified RDKit build](modified_rdkit_build.md) for standalone RDKit compilation, and [Training and inference](training.md) for model workflows.
 
-## 1. Choose checkpoint-only inference or training
+## 1. Choose an RDKit profile
 
 The difference is the RDKit package:
 
 | What you want to run | Option | RDKit installation |
 | --- | --- | --- |
-| Run already-trained checkpoints for inference or evaluation | `--rdkit-profile official` | Official RDKit 2024.09.2 from conda-forge |
-| Training and aligned-label construction | `--rdkit-profile modified` | MatchRetro-modified RDKit built from source |
+| Run the complete data-preparation, training, inference, and evaluation workflow | `--rdkit-profile modified` | MatchRetro-modified RDKit built from source |
+| Run inference with released checkpoints and evaluation of released prediction results only | `--rdkit-profile official` | Official RDKit 2024.09.2 from conda-forge |
 
-`Chem.MolToSmilesGivenOrder` is required when constructing aligned training labels. If you only want to load already-trained checkpoints for inference, select `--rdkit-profile official`. This profile installs the official RDKit package directly from conda-forge and skips the more complex and time-consuming modified-RDKit C++ compilation.
-
-Both profiles are GPU-oriented. A CUDA-capable machine is strongly recommended for training and practical inference. The setup checks for a working CUDA device by default.
+The modified profile supports all MatchRetro functions. Its `Chem.MolToSmilesGivenOrder` API is required when constructing aligned training labels. The official profile supports only inference with released checkpoints and evaluation of released prediction results; it does not support training or aligned-label construction. Training and practical inference are GPU workloads, while evaluation of released prediction results can run on CPU. The setup checks for a working CUDA device by default unless `--allow-cpu` is selected.
 
 ## 2. Run setup
 
@@ -34,7 +32,7 @@ bash scripts/env/setup_environment.sh \
   --jobs 8
 ```
 
-For checkpoint-only inference, select the official RDKit profile instead. No source compilation is performed, so `--install-mode` and `--jobs` do not affect this profile:
+For inference with released checkpoints and evaluation of released prediction results only, select the official RDKit profile instead. No source compilation is performed, so `--install-mode` and `--jobs` do not affect this profile:
 
 ```bash
 bash scripts/env/setup_environment.sh \
@@ -60,7 +58,7 @@ Run `bash scripts/env/setup_environment.sh --help` for the command-line summary.
 | --- | --- | --- | --- | --- |
 | `-n NAME`, `--env-name NAME` | Any valid Conda environment name | `matchretro` when no prefix is given | Both profiles | Create or reuse a named environment. This cannot be combined with `--env-prefix`. |
 | `-p PATH`, `--env-prefix PATH` | Writable environment path | None | Both profiles | Create or reuse an environment at an explicit path. This cannot be combined with `--env-name`. |
-| `--rdkit-profile PROFILE` | `official` or `modified` | `modified` | Both profiles | Select official conda-forge RDKit for checkpoint-only inference, or compile MatchRetro-modified RDKit for aligned-label construction and training. |
+| `--rdkit-profile PROFILE` | `official` or `modified` | `modified` | Both profiles | Select the complete modified-RDKit workflow or official conda-forge RDKit for inference with released checkpoints and evaluation of released prediction results only. |
 | `--install-mode MODE` | `conda` or `intree` | `conda` | Modified profile | Install modified RDKit into the selected Conda environment, or install development artifacts into its source tree. It has no build effect with the official profile. |
 | `--work-dir PATH` | Writable directory | `REPO/.build` | Both profiles | Store setup-owned Conda, Pip, and temporary caches. The modified profile also stores downloaded RDKit source and default build files here. Existing contents are reused when possible. |
 | `--rdkit-source PATH` | Existing RDKit source directory | Download `Release_2024_09` under the work directory | Modified profile | Reuse an already extracted RDKit tree instead of downloading one. The setup still applies the tracked MatchRetro overlay and verifies the resulting API before compilation. Passing this option with the official profile is an error. |
@@ -73,11 +71,9 @@ Run `bash scripts/env/setup_environment.sh --help` for the command-line summary.
 
 Use exactly one environment selector. The short forms `-n` and `-p` are equivalent to `--env-name` and `--env-prefix`. If neither is passed, the script uses the named environment `matchretro`.
 
-Prefix mode is useful when the default Conda environment directory has limited space or a server requires project-owned storage. Repository-local prefixes such as `--env-prefix envs/matchretro-training` are supported; `envs/` is ignored so an environment is not accidentally committed.
+Prefix mode is useful when the default Conda environment directory has limited space or a server requires project-owned storage.
 
-### RDKit profile and installation mode
-
-The profile controls which RDKit package the workflow provides. The official profile installs RDKit 2024.09.2 from conda-forge. The modified profile builds the official `Release_2024_09` source with the MatchRetro overlay.
+### Modified-profile installation mode
 
 For the modified profile, `--install-mode conda` is recommended for normal training: the compiled package is installed into the environment and later shells need only `conda activate`. `--install-mode intree` is intended for RDKit development. Every later shell must reactivate the build environment and export `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` as described in the [modified RDKit build guide](modified_rdkit_build.md#build-and-install).
 
@@ -87,9 +83,7 @@ For the modified profile, `--install-mode conda` is recommended for normal train
 
 Use `--rdkit-source` when a complete RDKit source tree has already been downloaded or transferred to a restricted-network server. The path is not an installed RDKit package: the setup script applies the tracked overlay, verifies the resulting API, and compiles it normally.
 
-### PyG extensions, parallelism, and CUDA verification
-
-The compiled PyG operators are recommended for inference as well as training. Their speed benefit depends on graph size, batch size, and workload, but installing them avoids leaving available PyG acceleration paths unused.
+### Parallelism and CUDA verification
 
 Eight parallel workers provide a predictable RDKit default for compilation and CTest. Reduce `--jobs` on a memory-constrained machine; increase it when the available CPU and memory support more concurrent compiler and test processes. This option is unrelated to Conda solver parallelism.
 
@@ -109,7 +103,7 @@ The installation is intentionally split into understandable stages:
 8. Run RDKit, CUDA, MatchRetro/UAlign import, and model-layer tests.
 9. Install the recommended compiled PyG operators and run the tests again.
 
-Numba belongs to the complete MatchRetro Python environment; it is not required to compile RDKit. The full setup resolves Numba together with the pinned numerical stack so Conda can choose a compatible version efficiently. A standalone modified-RDKit build does not require Numba, PyTorch, or PyG unless another downstream pipeline needs them.
+Numba belongs to the MatchRetro runtime environment and is resolved with the pinned numerical stack; it is not part of standalone RDKit compilation.
 
 This layout is also a guide for custom installations. For example, you can change the environment location, provide an existing RDKit source tree, or run the package stages manually. Preserve the matched PyTorch/CUDA/PyG versions and keep the modified RDKit build last so a later Conda transaction does not replace it.
 
@@ -124,13 +118,13 @@ conda install pyg=2.6.1 -c pyg
 conda install ogb=1.3.6 -c conda-forge
 ```
 
-The checkpoint-only inference profile then installs:
+The official released-asset profile installs:
 
 ```bash
 conda install conda-forge::rdkit=2024.09.2
 ```
 
-Training uses the source-build stage instead of that final RDKit package command.
+The modified profile uses the source-build stage instead of that RDKit package command.
 
 ## PyG acceleration packages
 
@@ -150,28 +144,24 @@ Use `--pyg-extensions never` only when you deliberately want a minimal correctne
 
 ## Modified RDKit within the full setup
 
-The `modified` profile downloads the official RDKit `Release_2024_09` source, applies the tracked MatchRetro overlay, verifies the resulting API, invokes `scripts/env/build_rdkit.sh`, installs RDKit into the selected Conda environment, and runs the RDKit tests. Its supported source-build profile enables Cairo, InChI, Avalon, FreeSASA, and XYZ2Mol in addition to the normal RDKit Python wrappers and `MolToSmilesGivenOrder`. Normal downstream commands then need only `conda activate`; repeated `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH` exports are not required.
+The `modified` profile obtains the official RDKit source, applies the tracked MatchRetro overlay, and delegates compilation, installation, and RDKit testing to `scripts/env/build_rdkit.sh`. With the recommended `conda` installation mode, later shells need only activate the environment.
 
-If the target server cannot download the RDKit source, prepare it on another machine:
+If the target server cannot download RDKit, prepare and transfer the complete extracted source directory, then pass it through `--rdkit-source`:
 
-1. Download and extract `Release_2024_09` on another machine.
-2. Transfer the complete source directory to the server.
-3. Pass it to the setup script:
+```bash
+bash scripts/env/setup_environment.sh \
+  --env-prefix /data/conda-envs/matchretro-training \
+  --rdkit-profile modified \
+  --rdkit-source /data/src/rdkit-Release_2024_09
+```
 
-   ```bash
-   bash scripts/env/setup_environment.sh \
-     -p /data/conda-envs/matchretro-training \
-     --rdkit-profile modified \
-     --rdkit-source /data/src/rdkit-Release_2024_09
-   ```
-
-The setup script still applies the tracked MatchRetro overlay to this source tree and verifies the resulting API. Source preparation, build dependencies, enabled integrations, optional CMake components, Ninja and Make behavior, parallel compilation, CTest, installation modes, and external-source fallbacks are documented in [Modified RDKit build](modified_rdkit_build.md).
+Source preparation, build dependencies, supported RDKit integrations, CMake options, build generators, CTest, installation modes, external-source fallbacks, and build troubleshooting belong to [Modified RDKit build](modified_rdkit_build.md).
 
 ## Verification
 
 The setup script runs verification automatically. You can repeat it after activating the environment.
 
-Official checkpoint-inference profile:
+Official released-asset inference/evaluation profile:
 
 ```bash
 MATCHRETRO_RDKIT_PROFILE=official bash scripts/env/test_environment.sh
