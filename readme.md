@@ -127,62 +127,41 @@ Set `DATA_ROOT` when the prepared CSVs are stored elsewhere. Users can also skip
 
 ## Training
 
-Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. Use the `modified` RDKit profile for training; its `Chem.MolToSmilesGivenOrder` API is specifically required to construct aligned labels.
-
-End-to-end workflow examples are located under `scripts/examples/`. Run training commands from the repository root; MatchRetro does not require package installation because Python loads the training modules directly from the checkout. The complete training options, data/configuration variables, distributed commands, hardware guidance, and greedy-evaluation behavior are documented in the [Training guide](docs/training.md).
+Training has two stages. Stage I trains graph-to-SMILES reconstruction, and Stage II trains retrosynthesis. Training requires the `modified` RDKit profile, prepared reaction data and token vocabulary, and matching model and EMA configurations. The complete data paths, training options, distributed commands, hardware guidance, and greedy-evaluation behavior are documented in the [Training guide](docs/training.md).
 
 ### MatchRetro
 
-The complete single-node USPTO-50K example runs MatchRetro Stage I and Stage II with one shared seed. Its unchanged defaults are designed for four 80 GB GPUs, using four training processes and a per-rank batch size of 128 in both stages. Running these defaults with fewer GPUs can cause device errors, while GPUs with less memory can run out of memory. The example defaults to the class-unknown variant:
+The USPTO-50K example runs Stage I followed by Stage II with one shared seed and defaults to class-unknown training. It expects the prepared USPTO-50K data and matching configuration files described above and is configured for four 80 GB GPUs with a per-GPU batch size of 128 in both stages. Before running it on different hardware, adjust the GPU count, per-GPU batch sizes, and gradient accumulation as described in the [Training guide](docs/training.md#configure-hardware).
 
 ```bash
 bash scripts/examples/uspto_50k/train.sh
 ```
 
-Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant. For another machine, set `NPROC_PER_NODE` to the available GPU count, reduce `STAGE1_BS` and `STAGE2_BS` as needed, and increase `STAGE1_GRAD_ACCUM_STEPS` and `STAGE2_GRAD_ACCUM_STEPS` when preserving the effective batch size. See the [Training guide](docs/training.md#hardware-configuration) for the hardware guidance and remaining customization variables.
+Use `NUM_CLASS=11 bash scripts/examples/uspto_50k/train.sh` for the class-known variant.
 
 ### UAlign
 
-UAlign is included as a reproduced baseline with its own model and loss path. Use the local `training.ualign` entry points, but follow the official UAlign [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn) for its dataset-specific architecture and training hyperparameters; the MatchRetro example settings should not be reused for UAlign. See the [Training guide](docs/training.md#ualign-baseline) for the available single-device and distributed commands.
+UAlign is included as a reproduced baseline with its own model and loss path. Use the local `training.ualign` entry points, but follow the official UAlign [`newgnn` branch](https://github.com/zengkaipeng/UAlign/tree/newgnn) for its dataset-specific architecture and training hyperparameters; the MatchRetro example settings should not be reused for UAlign. See the [Training guide](docs/training.md#train-the-ualign-baseline) for the available single-device and distributed commands.
 
 ## Inference and Evaluation
 
-Both RDKit profiles support inference with released checkpoints and evaluation of released prediction results. If that is the only required workflow, the `official` profile provides the required RDKit runtime directly from conda-forge and avoids C++ compilation; use the `modified` profile for the complete workflow.
+Activate either documented RDKit profile for inference with released checkpoints and evaluation of released prediction results.
 
-### Batch beam-search inference
+### Inference
 
-`inference.beam_dataset` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output.
-
-```bash
-python -m inference.beam_dataset --help
-```
-
-The complete USPTO-50K example runs canonical inference (`aug_time=1`) and 20-view test-time augmentation (`aug_time=20`) for one checkpoint:
+The complete USPTO-50K example runs canonical inference (`aug_time=1`) and 20-view test-time augmentation (`aug_time=20`) sequentially on one 80 GB GPU. It defaults to per-GPU batch sizes of 256 for canonical inference and 8 for TTA:
 
 ```bash
 bash scripts/examples/uspto_50k/inference.sh
 ```
 
-Use the same `NUM_CLASS` value used for training. Set `CHECKPOINT`, `TOKEN_CKPT`, `DATA_ROOT`, `DEVICE`, and the other variables documented in the [Inference and evaluation guide](docs/inference_and_evaluation.md) when using a different bundle or machine.
+These batch-size defaults assume KV caching and count original reactions before each reaction is expanded into its TTA views. See [Hardware and batch sizes](docs/inference_and_evaluation.md#hardware-and-batch-sizes) for other datasets, smaller GPUs, multi-GPU sharding, and a lower-memory pre-augmentation workflow.
 
-Replace the data, checkpoint, and tokenizer paths with files from one matching published bundle. To run the reproduced baseline, use `--model_type ualign` with its matching model architecture, tokenizer, and checkpoint; MatchRetro-specific `--beam_token` and `--beam_match` settings are then ignored.
+Use the same `NUM_CLASS` value used for training and keep the dataset, serialized tokenizer, model architecture, and checkpoint within one matching bundle. Published directories beginning with `aug1` correspond to canonical inference, while `augN` directories with `N > 1` correspond to TTA. See the [Inference and evaluation guide](docs/inference_and_evaluation.md#inference) for custom paths and devices, UAlign inference, ranking behavior, sharded execution, single-product inference, and optional greedy decoding.
 
-The augmentation count selects the canonical or TTA inference setting and determines how beam candidates are combined:
+### Evaluation
 
-- **Canonical inference (`--aug_time 1`):** The model decodes one canonical product view. Invalid reactant SMILES are removed, chemically equivalent predictions are canonicalized and merged, and the final order follows their accumulated model probabilities from beam search.
-- **TTA inference (`--aug_time N`, `N > 1`):** The model decodes the canonical product view plus `N - 1` randomized SMILES views independently. Each branch is canonicalized and deduplicated before the ranked lists are combined. If $c_{n,r}$ is the candidate at one-based rank $r$ in view $n$, its final score is
-
-$$
-\operatorname{Score}(c)=\sum_{n=1}^{N}\sum_{r=1}^{K_n}\frac{\mathbb{I}(c=c_{n,r})}{1+\alpha(r-1)}.
-$$
-
-Contributions are therefore summed across views, so candidates supported near the top of multiple views move upward. `--score_alpha` sets $\alpha$ and defaults to `0.1`.
-
-There is no separate reranking-mode option: `aug_time` selects the rule required for that setting. The JSON score array keeps the historical field name `prediction.logits` for compatibility. For canonical inference it contains log accumulated probabilities; for TTA inference it contains the rank-aggregation scores described above.
-
-Use the dataset, tokenizer, model configuration, EMA configuration, and checkpoint from one matching bundle in [Published Data](#published-data).
-
-### Top-k accuracy
+#### Top-k accuracy
 
 Calculate canonical-SMILES Top-k accuracy directly from one inference output directory:
 
@@ -192,33 +171,17 @@ python -m evaluation.directory \
   --top_k 1 3 5 10
 ```
 
-The directory must contain only the JSON shards from one inference run. Do not mix seeds, inference profiles, or auxiliary JSON files in it. The [Inference and evaluation guide](docs/inference_and_evaluation.md#top-k-accuracy) documents the input contract and additional options.
+The directory must contain only the JSON shards from one inference run. The [Inference and evaluation guide](docs/inference_and_evaluation.md#top-k-accuracy) documents the complete input contract and additional options.
 
-### Round-trip accuracy
+#### Round-trip accuracy
 
-Round-trip evaluation has three stages: prepare `index.json` and Molecular Transformer `src.txt` in the MatchRetro environment, run the [Molecular Transformer](https://github.com/pschwllr/MolecularTransformer) forward model in its legacy environment, and return to the MatchRetro environment for scoring. The environment boundary is important because preprocessing and scoring depend on RDKit 2024.09.2 parsing and canonicalization, whereas the Molecular Transformer environment contains an older RDKit whose behavior can change which predictions are considered valid or equivalent.
+Round-trip evaluation requires the [Molecular Transformer](https://github.com/pschwllr/MolecularTransformer), its stereochemistry-aware `STEREO_mixed_augm_model_average_20.pt` checkpoint, and a separate environment compatible with that repository.
 
-Use the stereochemistry-aware averaged checkpoint `STEREO_mixed_augm_model_average_20.pt`. The exact preparation, environment switching, forward-model parameters, beam behavior, and scoring commands are provided in the [Inference and evaluation guide](docs/inference_and_evaluation.md#round-trip-accuracy).
+1. In either MatchRetro environment, convert the retrosynthesis predictions into Molecular Transformer inputs.
+2. In the Molecular Transformer environment, run forward-reaction prediction.
+3. Return to the same MatchRetro environment and calculate Top-k round-trip accuracy.
 
-### Single-product beam-search inference
-
-`inference.beam_single` runs beam search for one product SMILES and prints the ranked prediction object. It supports the same MatchRetro/UAlign model selection, augmentation-dependent reranking, beam controls, and KV cache as the dataset entry point. Use `--output_json` to save the result; models whose architecture defines reaction classes also require `--input_class`.
-
-```bash
-python -m inference.beam_single --help
-```
-
-### Optional greedy inference
-
-`inference.greedy_dataset` provides batched one-candidate decoding for MatchRetro and UAlign. It is intended for diagnostics, lightweight checks, and workflows that explicitly need greedy decoding; beam search remains the normal released-model evaluation path. MatchRetro does not provide separate greedy prediction-result files in the released data.
-
-```bash
-python -m inference.greedy_dataset --help
-```
-
-Greedy decoding uses one unaugmented product view and writes one decoded SMILES string at `prediction.answer`. Its output structure and detailed options are documented in the [Inference and evaluation guide](docs/inference_and_evaluation.md#single-product-and-greedy-inference).
-
-The root `answer` field contains the output records; within each record, `prediction.answer` is the greedy prediction and the record-level `answer` is the reference from the input file. Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.
+Preparation and scoring use MatchRetro's RDKit version, while only forward inference runs in the legacy Molecular Transformer environment. See the [Inference and evaluation guide](docs/inference_and_evaluation.md#round-trip-accuracy) for the exact commands, forward-model parameters, and environment-switching procedure.
 
 ## License
 

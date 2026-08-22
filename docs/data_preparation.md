@@ -83,9 +83,9 @@ python -m data_processing.generate_tokens \
 
 The released USPTO-50K vocabulary JSON uses the earlier symbol-only `token_to_symbols` format. The current loader normalizes these entries to `(symbol, 0)`, preserving compatibility with the isotope-aware implementation. Newly generated vocabulary JSON files use `[symbol, isotope]` entries. Always use a serialized tokenizer and checkpoint produced from the same vocabulary.
 
-## 4. USPTO-50K example
+## USPTO-50K helper script
 
-After preparing `canonicalized_raw_{train,val,test}.csv`, run the augmentation and vocabulary stages for all three splits with:
+After preparing `canonicalized_raw_{train,val,test}.csv`, use the helper script to run the randomized-SMILES and vocabulary stages for all three splits:
 
 ```bash
 bash scripts/examples/uspto_50k/prepare_data.sh

@@ -1,10 +1,16 @@
 # Inference and evaluation guide
 
-This guide describes released-model inference and evaluation. The `official` RDKit profile supports inference with released checkpoints and evaluation of released prediction results; the `modified` profile also supports these workflows. Environment creation belongs in [Environment setup](environment_setup.md), and commands below should be run from the repository root unless stated otherwise.
+This guide describes released-model inference and evaluation. For complete dataset-specific inference parameters, refer to the implementation details in the paper appendix. The `official` RDKit profile supports inference with released checkpoints and evaluation of released prediction results; the `modified` profile also supports these workflows. Environment creation is documented in [Environment setup](environment_setup.md), and commands below should be run from the repository root unless stated otherwise.
 
 ## Inference
 
-### USPTO-50K example
+### Dataset beam-search inference
+
+`inference.beam_dataset` is the primary inference module for dataset evaluation with MatchRetro or the UAlign baseline. It supports batched beam search, optional SMILES augmentation, internal reranking, sharded row ranges, KV-cached decoding, and incremental JSON output. Its complete options are available with:
+
+```bash
+python -m inference.beam_dataset --help
+```
 
 After training, run canonical inference (`aug_time=1`) and 20-view test-time augmentation (TTA, `aug_time=20`) with:
 
@@ -14,13 +20,56 @@ bash scripts/examples/uspto_50k/inference.sh
 
 The default paths use the Stage-II checkpoint and tokenizer produced by `scripts/examples/uspto_50k/train.sh` for seed 2026. Set `NUM_CLASS` to the value used for training. When using another trained or published bundle, set `CHECKPOINT`, `TOKEN_CKPT`, `MODEL_ARCH_PATH`, and `DATA_ROOT` to matching assets; use `DEVICE`, `CANONICAL_BS`, `TTA_BS`, and `OUTPUT_ROOT` to adapt the run to another machine.
 
-`inference.beam_dataset` is the normal released-model evaluation entry point. The example uses beam size 20, MatchRetro token beam 10, match beam 3, maximum length 500, and KV caching. It runs canonical inference with `aug_time=1` and log-probability ranking, then 20-view TTA inference with `aug_time=20` and rank aggregation; there is no separate ranking-mode argument. Published directories beginning with `aug1` correspond to the paper's canonical setting, while `augN` directories for `N > 1` correspond to its TTA setting.
+The example uses beam size 20, MatchRetro token beam 10, match beam 3, maximum length 500, and KV caching. To run the reproduced UAlign baseline, use `--model_type ualign` with its matching model architecture, tokenizer, and checkpoint; MatchRetro-specific `--beam_token` and `--beam_match` settings are then ignored.
 
 To process disjoint row ranges on multiple devices, run the same module with different `--start_id`, `--end_id`, and `--device` values and then evaluate the output directory with `python -m evaluation.directory --help`.
 
+### Hardware and batch sizes
+
+The USPTO-50K example runs canonical and TTA inference sequentially on one GPU. The following MatchRetro per-GPU batch sizes are recommended starting points for 80 GB GPUs:
+
+| Dataset | Canonical setting | Canonical batch size | TTA setting | TTA batch size |
+|---|---|---:|---|---:|
+| USPTO-50K | `aug1` | 256 | `aug20` | 8 |
+| USPTO-MIT | `aug1` | 96 | `aug5` | 24 |
+| USPTO-FULL | `aug1` | 8 | `aug5` | 2 |
+
+These values assume KV caching is enabled. For on-the-fly TTA, `--bs` counts original, non-augmented reaction rows; each row is expanded into `aug_time` product-SMILES views before decoding. For example, the USPTO-50K TTA batch size of 8 produces 160 views per batch when `aug_time=20`.
+
+For lower peak memory while retaining batched inference, users can pre-generate the product-SMILES views, run the expanded rows with `--aug_time 1`, and then group and merge the predictions for each original reaction. This produces the same TTA ranking as on-the-fly augmentation when the product views, beam settings, canonicalization, and `score_alpha` are identical. The file-level grouping and post-merge step is a custom integration; `inference.rerank.rerank_predictions` provides the merge rule used by the on-the-fly workflow.
+
+Set `CANONICAL_BS` and `TTA_BS` to change the USPTO-50K example defaults. For direct module calls, use `--bs`. Reduce the per-GPU batch size when memory is insufficient; multiple GPUs increase throughput by assigning disjoint row ranges rather than changing these per-GPU values.
+
+### Canonical and TTA ranking
+
+The augmentation count selects the inference setting and determines how beam candidates are combined; there is no separate ranking-mode argument.
+
+- **Canonical inference (`--aug_time 1`):** The model decodes one canonical product view. Invalid reactant SMILES are removed, chemically equivalent predictions are canonicalized and merged, and the final order follows their accumulated model probabilities from beam search.
+- **TTA inference (`--aug_time N`, `N > 1`):** The model decodes the canonical product view plus `N - 1` randomized SMILES views independently. Each branch is canonicalized and deduplicated before the ranked lists are combined. If $c_{n,r}$ is the candidate at one-based rank $r$ in view $n$, its final score is
+
+$$
+\operatorname{Score}(c)=\sum_{n=1}^{N}\sum_{r=1}^{K_n}\frac{\mathbb{I}(c=c_{n,r})}{1+\alpha(r-1)}.
+$$
+
+Contributions are summed across views, so candidates supported near the top of multiple views move upward. `--score_alpha` sets $\alpha$ and defaults to `0.1`. Published directories beginning with `aug1` correspond to the paper's canonical setting, while `augN` directories for `N > 1` correspond to its TTA setting.
+
+The JSON score array keeps the historical field name `prediction.logits` for compatibility. For canonical inference it contains log accumulated probabilities; for TTA inference it contains the rank-aggregation scores described above.
+
 ### Single-product and greedy inference
 
-Use `python -m inference.beam_single --help` to run beam search for one product. Use `python -m inference.greedy_dataset --help` for diagnostic one-candidate dataset decoding. Greedy inference uses one unaugmented product view and writes one SMILES string at `prediction.answer`:
+`inference.beam_single` runs beam search for one product SMILES and prints the ranked prediction object. It supports the same MatchRetro/UAlign model selection, augmentation-dependent reranking, beam controls, and KV cache as the dataset entry point. Use `--output_json` to save the result; models whose architecture defines reaction classes also require `--input_class`.
+
+```bash
+python -m inference.beam_single --help
+```
+
+`inference.greedy_dataset` provides batched one-candidate decoding for MatchRetro and UAlign. It is intended for diagnostics, lightweight checks, and workflows that explicitly need greedy decoding; beam search remains the normal released-model evaluation path. MatchRetro does not provide separate greedy prediction-result files in the released data.
+
+```bash
+python -m inference.greedy_dataset --help
+```
+
+Greedy inference uses one unaugmented product view and writes one SMILES string at `prediction.answer`:
 
 ```json
 {
@@ -36,6 +85,8 @@ Use `python -m inference.beam_single --help` to run beam search for one product.
   ]
 }
 ```
+
+The root `answer` field contains the output records; within each record, `prediction.answer` is the greedy prediction and the record-level `answer` is the reference from the input file. Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.
 
 ## Evaluation
 
@@ -55,7 +106,9 @@ python -m evaluation.directory \
 
 Round-trip evaluation uses MatchRetro's retrosynthesis candidates as inputs to a fixed forward-reaction model and checks whether the predicted product recovers the original product. The reported evaluation protocol uses the MatchRetro environment for RDKit-sensitive input preparation and metric calculation and uses the Molecular Transformer environment only for forward inference. This separation is part of the evaluation protocol: the legacy Molecular Transformer environment contains RDKit 2018.03.4, whose SMILES parsing and canonicalization behavior differs from RDKit 2024.09.2 and can mark or normalize MatchRetro predictions differently.
 
-For exact reproduction, first activate the `modified` MatchRetro environment from [Environment setup](environment_setup.md), which is the profile used to prepare and score the reported round-trip artifacts, and verify that it is running with RDKit 2024.09.2 rather than the Molecular Transformer environment. The `official` profile remains sufficient for ordinary inference and evaluation with released assets. Prepare the forward-model inputs from a clean inference directory:
+#### Prepare forward-model inputs
+
+First activate either MatchRetro profile from [Environment setup](environment_setup.md) and verify that it is running with RDKit 2024.09.2 rather than the Molecular Transformer environment. Prepare the forward-model inputs from a clean inference directory:
 
 ```bash
 python -m data_processing.prepare_round_input \
@@ -64,6 +117,8 @@ python -m data_processing.prepare_round_input \
 ```
 
 This creates `<round-trip-directory>/index.json` and `<round-trip-directory>/src.txt`. The preparation command inspects all directly contained `.json` files with a list-valued `answer`, so the prediction directory should follow the same one-run-only rule as Top-k evaluation.
+
+#### Run forward prediction
 
 Next, use a separate environment that follows the [Molecular Transformer](https://github.com/pschwllr/MolecularTransformer) installation requirements. The reference forward environment uses Python 3.5.6 and RDKit 2018.03.4. If an in-tree modified RDKit was activated through `RDBASE`, `PYTHONPATH`, and `LD_LIBRARY_PATH`, start a clean shell or remove those overrides before activating Molecular Transformer. Run `translate.py` from the Molecular Transformer checkout with the stereochemistry-aware averaged checkpoint `STEREO_mixed_augm_model_average_20.pt`:
 
@@ -83,6 +138,8 @@ python translate.py \
 
 This is the forward command used for the reported evaluation. Do not add `-beam_size 1`. The reference checkout defaults to `beam_size=5` and `n_best=1`, so it searches five beams and writes one product prediction per line of `src.txt`; changing to greedy forward decoding changes the results. The checkpoint choice, default beam behavior, `-fast`, and maximum length belong to the result-defining protocol; `-gpu` selects the device and `-batch_size` may be reduced if memory is insufficient.
 
+#### Calculate round-trip accuracy
+
 Finally, leave the Molecular Transformer environment, reactivate the same MatchRetro environment used for preparation, and calculate round-trip accuracy from the MatchRetro repository root:
 
 ```bash
@@ -93,7 +150,3 @@ python -m evaluation.round_trip \
 ```
 
 Do not calculate the reported metric in the Molecular Transformer environment. With `--beams 20`, the evaluator reports Top-1, Top-3, Top-5, Top-10, and Top-20 round-trip accuracy.
-
-## Relationship to the paper
-
-The paper reports the complete dataset-specific inference settings and results for USPTO-50K, USPTO-MIT, and USPTO-FULL. Use the checkpoint, tokenizer, architecture, inference profile, and evaluation protocol from one matching reported or published variant.
