@@ -29,7 +29,7 @@ def _format_output_records(answers, raw_infos):
             "query": info["reactants>reagents>production"],
             "idx": info["id"],
             "rxn_class": info.get("class"),
-            "prediction": {"answer": answer},
+            "prediction": answer,
             "answer": info["answer"],
         }
         for answer, info in zip(answers, raw_infos)

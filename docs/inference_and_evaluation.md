@@ -36,16 +36,30 @@ The USPTO-50K example runs canonical and TTA inference sequentially on one GPU. 
 
 These values assume KV caching is enabled. For on-the-fly TTA, `--bs` counts original, non-augmented reaction rows; each row is expanded into `aug_time` product-SMILES views before decoding. For example, the USPTO-50K TTA batch size of 8 produces 160 views per batch when `aug_time=20`.
 
-For lower peak memory while retaining batched inference, users can pre-generate the product-SMILES views, run the expanded rows with `--aug_time 1`, and then group and merge the predictions for each original reaction. This produces the same TTA ranking as on-the-fly augmentation when the product views, beam settings, canonicalization, and `score_alpha` are identical. The file-level grouping and post-merge step is a custom integration; `inference.rerank.rerank_predictions` provides the merge rule used by the on-the-fly workflow.
-
 Set `CANONICAL_BS` and `TTA_BS` to change the USPTO-50K example defaults. For direct module calls, use `--bs`. Reduce the per-GPU batch size when memory is insufficient; multiple GPUs increase throughput by assigning disjoint row ranges rather than changing these per-GPU values.
+
+If on-the-fly TTA still exceeds GPU memory with `--bs 1`, one original reaction is still expanded into `aug_time` views in the same batch. The inference runtime automatically retries a KV-cache out-of-memory error once without caching, but this reduces inference speed. To retain KV-cached decoding on a smaller GPU, users can implement the following alternative:
+
+1. Pre-generate the `N` product-SMILES views for each reaction and preserve their original-reaction identifier.
+2. Run the expanded rows with `--aug_time 1`, batching or sharding individual views independently.
+3. Group the prediction objects by original reaction and apply the TTA merge rule with `inference.rerank.rerank_predictions`.
+
+The repository does not provide this pre-augmentation and file-level post-merging pipeline. The result is equivalent to on-the-fly TTA only when the product views, beam settings, canonicalization, `score_alpha`, and grouping are identical.
 
 ### Canonical and TTA ranking
 
 The augmentation count selects the inference setting and determines how beam candidates are combined; there is no separate ranking-mode argument.
 
-- **Canonical inference (`--aug_time 1`):** The model decodes one canonical product view. Invalid reactant SMILES are removed, chemically equivalent predictions are canonicalized and merged, and the final order follows their accumulated model probabilities from beam search.
-- **TTA inference (`--aug_time N`, `N > 1`):** The model decodes the canonical product view plus `N - 1` randomized SMILES views independently. Each branch is canonicalized and deduplicated before the ranked lists are combined. If $c_{n,r}$ is the candidate at one-based rank $r$ in view $n$, its final score is
+**Canonical inference (`--aug_time 1`).** The model decodes one canonical product view. Invalid reactant SMILES are removed. If $s_j$ is a valid raw beam candidate with log probability $\ell_j$, all candidates with the same canonical reactant SMILES $c$ are merged in probability space:
+
+$$
+\operatorname{Score}_{\mathrm{canonical}}(c)
+=\log\sum_{j:\operatorname{Can}(s_j)=c}\exp(\ell_j).
+$$
+
+Candidates are sorted by this accumulated log probability rather than by the score of one representative beam.
+
+**TTA inference (`--aug_time N`, `N > 1`).** The model decodes the canonical product view plus `N - 1` randomized SMILES views independently. Within each view, invalid candidates are removed and equivalent candidates are merged using the canonical equation above. The resulting per-view lists are then combined by rank. If $c_{n,r}$ is the candidate at one-based rank $r$ after canonical merging in view $n$, its final score is
 
 $$
 \operatorname{Score}(c)=\sum_{n=1}^{N}\sum_{r=1}^{K_n}\frac{\mathbb{I}(c=c_{n,r})}{1+\alpha(r-1)}.
@@ -69,7 +83,7 @@ python -m inference.beam_single --help
 python -m inference.greedy_dataset --help
 ```
 
-Greedy inference uses one unaugmented product view and writes one SMILES string at `prediction.answer`:
+Greedy inference uses one unaugmented product view and writes one SMILES string at `prediction`:
 
 ```json
 {
@@ -79,14 +93,30 @@ Greedy inference uses one unaugmented product view and writes one SMILES string 
       "query": "reactants>>product",
       "idx": 1,
       "rxn_class": null,
-      "prediction": {"answer": "predicted_reactants"},
+      "prediction": "predicted_reactants",
       "answer": "reference_reactants"
     }
   ]
 }
 ```
 
-The root `answer` field contains the output records; within each record, `prediction.answer` is the greedy prediction and the record-level `answer` is the reference from the input file. Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.
+The root `answer` field contains the output records; within each record, `prediction` is the greedy prediction and `answer` is the reference from the input file. Greedy results intentionally use a different format from beam-search results and cannot be passed directly to the Top-k or round-trip evaluation pipeline.
+
+Greedy decoding enables the KV cache by default; if a batch raises a CUDA out-of-memory error, the shared inference helper clears the failed cache state and retries that batch once without KV caching. Use `--disable_kv_cache` to disable cached decoding from the start. Generation length, batch size, row range, and output location are configurable through the options shown by `--help`.
+
+For TTA with one candidate per product view, use `inference.beam_dataset` with the desired `--aug_time` and set all beam sizes to 1:
+
+```bash
+python -m inference.beam_dataset \
+  <bundle-and-data-options> \
+  --aug_time N \
+  --beam_size 1 \
+  --beam_token 1 \
+  --beam_match 1 \
+  --output_dir <prediction-directory>
+```
+
+This route retains built-in TTA merging and the beam-compatible output format used by the evaluation pipeline.
 
 ## Evaluation
 
