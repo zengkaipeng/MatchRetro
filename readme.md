@@ -1,6 +1,10 @@
 # MatchRetro
 
-**Official implementation of _[paper title placeholder]_.**
+[![Pub](https://img.shields.io/badge/Pub-NeurIPS%202026-blue.svg)](https://openreview.net/forum?id=uh3Ctp0Yfw)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/zengkaipeng/MatchRetro?style=social)](https://github.com/zengkaipeng/MatchRetro)
+
+**Official implementation of _Matching-while-Decoding: Enhancing Template-Free Retrosynthesis via Explicit Structural Alignment_.**
 
 MatchRetro predicts reactant SMILES from a product molecular graph. This repository provides:
 
