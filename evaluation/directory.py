@@ -13,7 +13,8 @@ def build_parser():
         "Evaluate a directory of sharded inference JSON files"
     )
     parser.add_argument(
-        "--path", required=True, type=str, help="directory containing result JSON files"
+        "--path", required=True, type=str,
+        help="directory containing result JSON files"
     )
     parser.add_argument(
         "--beam",
@@ -28,6 +29,12 @@ def build_parser():
         default=[1, 3, 5, 10],
         help="top-k values to report, e.g. --top_k 1 3 5 10",
     )
+    parser.add_argument(
+        "--output_json",
+        type=str,
+        default=None,
+        help="optional path for a JSON summary of the reported accuracies",
+    )
     return parser
 
 
@@ -40,7 +47,8 @@ def main(argv=None):
 
     answers, inference_args = [], None
     for filename in os.listdir(args.path):
-        if not filename.endswith(".json"):
+        if not filename.endswith(".json") or \
+                filename == os.path.basename(args.output_json or ""):
             continue
         with open(os.path.join(args.path, filename)) as fin:
             info = json.load(fin)
@@ -61,8 +69,19 @@ def main(argv=None):
 
     topk_accuracy = np.mean(np.stack(topks, axis=0), axis=0)
     print(f"[args]\n{inference_args}")
+    result = {
+        "path": args.path,
+        "top_k": {
+            str(value): float(topk_accuracy[value - 1]) for value in top_k
+        },
+        "num_records": len(answers),
+        "inference_args": inference_args,
+    }
     for value in top_k:
         print(f"[TOP {value}]", topk_accuracy[value - 1])
+    if args.output_json:
+        with open(args.output_json, "w") as fout:
+            json.dump(result, fout, indent=2)
 
 
 if __name__ == "__main__":

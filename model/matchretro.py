@@ -10,7 +10,7 @@ from .decoder import (
 from .encoder import GATBase, GTS
 from .shared_layers import PositionalEncoding
 from utils.tensor_utils import (
-    graph2batch, generate_square_subsequent_mask, generate_topk_mask
+    graph2batch, generate_topk_mask
 )
 
 
@@ -146,7 +146,7 @@ class MatchRetro(torch.nn.Module):
         step_idx: int,
     ):
         posed_tok = self._compose_typed_token(token_ids, token_pos)
-        out_step, new_cache = self.decoder.forward_kv_cache(
+        out_step, new_cache = self.decoder.forward_causal_step_with_cache(
             tgt=posed_tok,
             self_cache=self_cache,
             memory_cache=memory_cache,
@@ -187,7 +187,6 @@ class MatchRetro(torch.nn.Module):
         tgt,
         token_pos,
         match_valid_mask=None,
-        tgt_mask=None,
         tgt_key_padding_mask=None,
     ):
         if tgt.shape != token_pos.shape:
@@ -219,15 +218,11 @@ class MatchRetro(torch.nn.Module):
                 dim=1,
             )
 
-        decoded = self.decoder(
+        decoded = self.decoder.forward_hierarchical(
             tgt=rope_tgt,
             memory=memory,
-            tgt_mask=tgt_mask,
-            memory_mask=None,
             tgt_key_padding_mask=rope_tgt_padding,
             memory_key_padding_mask=memory_pad,
-            sep_idx=seq_len - 1,
-            start_idx=1,
         )
 
         left_seq = decoded[:, : seq_len - 1]
@@ -285,7 +280,6 @@ class MatchRetro(torch.nn.Module):
         tgt,
         token_pos,
         memory_padding=None,
-        tgt_mask=None,
     ):
         if tgt.shape != token_pos.shape:
             raise ValueError(
@@ -301,14 +295,11 @@ class MatchRetro(torch.nn.Module):
         type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
         posed_seq = seq + type_emb
 
-        dec_out = self.decoder(
+        dec_out = self.decoder.forward_causal_prefix(
             tgt=posed_seq,
             memory=memory,
-            tgt_mask=tgt_mask,
-            memory_mask=None,
             tgt_key_padding_mask=None,
             memory_key_padding_mask=memory_padding,
-            sep_idx=None,
         )
         return self.out_layer(dec_out[:, -1])
 
@@ -318,7 +309,6 @@ class MatchRetro(torch.nn.Module):
         tgt,
         token_pos,
         memory_padding=None,
-        tgt_mask=None,
     ):
         if tgt.ndim != 2 or token_pos.ndim != 2:
             raise ValueError(
@@ -344,14 +334,11 @@ class MatchRetro(torch.nn.Module):
         type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
         posed_seq = torch.cat([seq[:, :-1] + type_emb, seq[:, -1:]], dim=1)
 
-        dec_out = self.decoder(
+        dec_out = self.decoder.forward_causal_prefix(
             tgt=posed_seq,
             memory=memory,
-            tgt_mask=tgt_mask,
-            memory_mask=None,
             tgt_key_padding_mask=None,
             memory_key_padding_mask=memory_padding,
-            sep_idx=None,
         )
         # [token + token_pos_prefix, token_last] -> token_pos_last
         return self.cls_layer(dec_out[:, -1])
@@ -362,7 +349,6 @@ class MatchRetro(torch.nn.Module):
         tgt,
         token_pos,
         memory_padding=None,
-        tgt_mask=None,
     ):
         if tgt.ndim != 2 or token_pos.ndim != 2:
             raise ValueError(
@@ -389,14 +375,11 @@ class MatchRetro(torch.nn.Module):
         type_emb = self._build_type_embedding(token_pos, dtype=seq.dtype)
         posed_seq = torch.cat([seq[:, :-1] + type_emb, seq[:, -1:]], dim=1)
 
-        dec_out = self.decoder(
+        dec_out = self.decoder.forward_causal_prefix(
             tgt=posed_seq,
             memory=memory,
-            tgt_mask=tgt_mask,
-            memory_mask=None,
             tgt_key_padding_mask=None,
             memory_key_padding_mask=memory_padding,
-            sep_idx=None,
         )
 
         last_dec = dec_out[:, -1:]
@@ -519,15 +502,11 @@ class MatchRetro(torch.nn.Module):
                     )
                 token_logits = self.out_layer(alive_hidden)
             else:
-                token_mask = generate_square_subsequent_mask(
-                    res.shape[1], device=device
-                )
                 token_logits = self.decode_token_a_step(
                     memory=memory[alive_idx],
                     tgt=res[alive_idx],
                     token_pos=token_pos[alive_idx],
                     memory_padding=memory_padding[alive_idx],
-                    tgt_mask=token_mask,
                 )
             token_logp = torch.log_softmax(token_logits, dim=-1)
             step_scores = token_logp.clone()
@@ -563,7 +542,7 @@ class MatchRetro(torch.nn.Module):
                     cls_cache = select_kv_cache(alive_cache, cls_row)
                     cls_token = vocab_ids[cls_col].unsqueeze(-1)
                     cls_query = self.word_emb(cls_token)
-                    cls_out, _ = self.decoder.forward_kv_cache(
+                    cls_out, _ = self.decoder.forward_causal_step_with_cache(
                         tgt=cls_query,
                         self_cache=cls_cache,
                         memory_cache=memory_cache,
@@ -581,15 +560,11 @@ class MatchRetro(torch.nn.Module):
                         ],
                         dim=-1,
                     )
-                    cls_mask = generate_square_subsequent_mask(
-                        cls_tgt.shape[1], device=device
-                    )
                     cls_logits = self.decode_cls_a_step(
                         memory=memory[alive_idx[cls_row]],
                         tgt=cls_tgt,
                         token_pos=token_pos[alive_idx[cls_row]],
                         memory_padding=memory_padding[alive_idx[cls_row]],
-                        tgt_mask=cls_mask,
                     )
                 cls_prob = torch.softmax(cls_logits, dim=-1)
                 cls_no_match = cls_prob[:, 1] > 0.5
@@ -628,15 +603,11 @@ class MatchRetro(torch.nn.Module):
                             ],
                             dim=-1,
                         )
-                        match_tgt_mask = generate_square_subsequent_mask(
-                            match_tgt.shape[1], device=device
-                        )
                         match_logits = self.decode_match_a_step(
                             memory=memory[alive_idx[match_row]],
                             tgt=match_tgt,
                             token_pos=token_pos[alive_idx[match_row]],
                             memory_padding=memory_padding[alive_idx[match_row]],
-                            tgt_mask=match_tgt_mask,
                         )
                     eq_match = eq_mask[match_row, match_col]
                     if torch.any(torch.logical_not(torch.any(eq_match, dim=-1))):
@@ -866,15 +837,11 @@ class MatchRetro(torch.nn.Module):
                     )
                 token_logits = self.out_layer(alive_hidden)
             else:
-                token_mask = generate_square_subsequent_mask(
-                    res.shape[1], device=device
-                )
                 token_logits = self.decode_token_a_step(
                     memory=memory[bel_alive],
                     tgt=res_alive,
                     token_pos=pos_alive,
                     memory_padding=memory_padding[bel_alive],
-                    tgt_mask=token_mask,
                 )
             token_logp = torch.log_softmax(token_logits, dim=-1)
             dup = min(token_logp.shape[-1], beam_token)
@@ -991,7 +958,7 @@ class MatchRetro(torch.nn.Module):
                         # materializing the whole prefix again.
                         cache_rem = select_kv_cache(alive_cache, rem_cache_ref)
                         cls_query = self.word_emb(rem_token.unsqueeze(-1))
-                        cls_out, _ = self.decoder.forward_kv_cache(
+                        cls_out, _ = self.decoder.forward_causal_step_with_cache(
                             tgt=cls_query,
                             self_cache=cache_rem,
                             memory_cache=memory_cache,
@@ -1020,15 +987,11 @@ class MatchRetro(torch.nn.Module):
                             ],
                             dim=-1,
                         )
-                        cls_mask = generate_square_subsequent_mask(
-                            res_rem.shape[1], device=device
-                        )
                         cls_logits = self.decode_cls_a_step(
                             memory=memory[bel_rem],
                             tgt=res_rem,
                             token_pos=pos_rem[:, :-1],
                             memory_padding=memory_padding[bel_rem],
-                            tgt_mask=cls_mask,
                         )
                     cls_logp = torch.log_softmax(cls_logits, dim=-1)
 
@@ -1082,15 +1045,11 @@ class MatchRetro(torch.nn.Module):
                             )
                             match_logits = self.matcher(pair_feat).squeeze(-1)
                         else:
-                            match_mask = generate_square_subsequent_mask(
-                                res_rem.shape[1], device=device
-                            )
                             match_logits = self.decode_match_a_step(
                                 memory=memory[bel_mt],
                                 tgt=res_rem,
                                 token_pos=pos_rem[:, :-1],
                                 memory_padding=memory_padding[bel_mt],
-                                tgt_mask=match_mask,
                             )
                         masked_match = match_logits.masked_fill(
                             torch.logical_not(eq_mt), float("-inf")

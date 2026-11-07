@@ -7,7 +7,6 @@ from training.common.ops import (
     calc_trans_loss, correct_trans_output, eval_seq_acc,
     eval_token_acc, warmup_lr_scheduler, ensure_no_unk_token_batch
 )
-from utils.tensor_utils import generate_cat_mask
 
 
 def _build_matchretro_ae_inputs(
@@ -48,8 +47,6 @@ def _build_matchretro_ae_inputs(
     )
 
     tgt_padding_mask = tgt_idx == pad_idx
-    tgt_attn_mask = generate_cat_mask(tgt_idx.shape[1] - 1, device=device)
-
     return (
         tgt_idx,
         token_atom_idx,
@@ -57,7 +54,6 @@ def _build_matchretro_ae_inputs(
         graph_atom_idx,
         idx_place_holder,
         tgt_padding_mask,
-        tgt_attn_mask,
     )
 
 
@@ -179,11 +175,9 @@ def _build_matchretro_stage2_inputs(
     token_pos[atom_token_mask] = reac_am_info[valid_reac_mask]
 
     tgt_padding_mask = tgt_idx == pad_idx
-    tgt_attn_mask = generate_cat_mask(tgt_idx.shape[1] - 1, device=device)
-
     return (
         tgt_idx, token_atom_idx, token_pos, graph_atom_idx,
-        tgt_padding_mask, tgt_attn_mask
+        tgt_padding_mask
     )
 
 
@@ -248,7 +242,6 @@ def train_matchretro_ae(
             graph_atom_idx,
             idx_place_holder,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_ae_inputs(
             graphs, tgt, atom_syms, tokenizer, pad, device=device
         )
@@ -263,7 +256,6 @@ def train_matchretro_ae(
             tgt=tgt_idx,
             token_pos=token_pos,
             match_valid_mask=match_valid_mask,
-            tgt_mask=tgt_attn_mask,
             tgt_key_padding_mask=tgt_padding_mask,
         )
 
@@ -321,7 +313,6 @@ def eval_matchretro_ae(
             _,
             _,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_ae_inputs(
             graphs, tgt, atom_syms, tokenizer, pad, device=device
         )
@@ -339,7 +330,6 @@ def eval_matchretro_ae(
                 tgt=tgt_idx,
                 token_pos=token_pos,
                 match_valid_mask=match_valid_mask,
-                tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
             token_pred_raw = torch.argmax(token_logits, dim=-1)
@@ -389,7 +379,6 @@ def train_matchretro_stage2(
             token_pos,
             graph_atom_idx,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_stage2_inputs(
             graphs, tgt, atom_syms, reac_am_info, tokenizer, pad, device=device
         )
@@ -406,7 +395,6 @@ def train_matchretro_stage2(
             tgt=tgt_idx,
             token_pos=token_pos,
             match_valid_mask=match_valid_mask,
-            tgt_mask=tgt_attn_mask,
             tgt_key_padding_mask=tgt_padding_mask,
         )
 
@@ -466,7 +454,6 @@ def eval_matchretro_stage2(
             token_pos,
             graph_atom_idx,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_stage2_inputs(
             graphs, tgt, atom_syms, reac_am_info, tokenizer, pad, device=device
         )
@@ -483,7 +470,6 @@ def eval_matchretro_stage2(
                 tgt=tgt_idx,
                 token_pos=token_pos,
                 match_valid_mask=match_valid_mask,
-                tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
 

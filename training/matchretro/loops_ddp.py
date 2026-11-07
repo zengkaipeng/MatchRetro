@@ -52,7 +52,6 @@ def train_matchretro_ae_ddp(
             graph_atom_idx,
             idx_place_holder,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_ae_inputs(
             graphs,
             tgt,
@@ -73,7 +72,6 @@ def train_matchretro_ae_ddp(
             tgt=tgt_idx,
             token_pos=token_pos,
             match_valid_mask=match_valid_mask,
-            tgt_mask=tgt_attn_mask,
             tgt_key_padding_mask=tgt_padding_mask,
         )
 
@@ -133,7 +131,6 @@ def eval_matchretro_ae_ddp(
             _,
             _,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_ae_inputs(
             graphs,
             tgt,
@@ -157,7 +154,6 @@ def eval_matchretro_ae_ddp(
                 tgt=tgt_idx,
                 token_pos=token_pos,
                 match_valid_mask=match_valid_mask,
-                tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
             token_pred_raw = torch.argmax(token_logits, dim=-1)
@@ -220,7 +216,6 @@ def train_matchretro_stage2_ddp(
             token_pos,
             graph_atom_idx,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_stage2_inputs(
             graphs,
             tgt,
@@ -244,7 +239,6 @@ def train_matchretro_stage2_ddp(
             tgt=tgt_idx,
             token_pos=token_pos,
             match_valid_mask=match_valid_mask,
-            tgt_mask=tgt_attn_mask,
             tgt_key_padding_mask=tgt_padding_mask,
         )
 
@@ -306,7 +300,6 @@ def eval_matchretro_stage2_ddp(
             token_pos,
             graph_atom_idx,
             tgt_padding_mask,
-            tgt_attn_mask,
         ) = _build_matchretro_stage2_inputs(
             graphs,
             tgt,
@@ -330,7 +323,6 @@ def eval_matchretro_stage2_ddp(
                 tgt=tgt_idx,
                 token_pos=token_pos,
                 match_valid_mask=match_valid_mask,
-                tgt_mask=tgt_attn_mask,
                 tgt_key_padding_mask=tgt_padding_mask,
             )
             token_pred = torch.argmax(token_logits, dim=-1)

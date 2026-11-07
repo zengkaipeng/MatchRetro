@@ -14,29 +14,15 @@ def generate_topk_mask(belong, max_num, k):
 
 
 def generate_square_subsequent_mask(sz, device='cpu'):
-    mask = (torch.triu(torch.ones((sz, sz))) == 1).transpose(0, 1)
-    # mask = mask.float().masked_fill(mask == 0, float('-inf'))
-    # mask = mask.masked_fill(mask == 1, float(0.0)).to(device)
-    mask = (mask == 0).to(device)
-    return mask
+    return torch.ones(
+        (sz, sz), dtype=torch.bool, device=device
+    ).triu(diagonal=1)
 
 
 def generate_tgt_mask(tgt, padding_idx, device='cpu'):
     tgt_pad_mask = (tgt == padding_idx).to(device)
     tgt_sub_mask = generate_square_subsequent_mask(tgt.shape[1], device)
     return tgt_pad_mask, tgt_sub_mask
-
-
-def generate_cat_mask(sz, device='cpu'):
-    x11 = generate_square_subsequent_mask(sz, 'cpu')
-    x12 = torch.ones((sz, sz), dtype=bool)
-    # x21 = torch.triu(torch.ones((sz, sz))) == 1
-    x21 = generate_square_subsequent_mask(sz, 'cpu')
-    x22 = torch.eye(sz) == 0
-    return torch.cat([
-        torch.cat([x11, x12], dim=1),
-        torch.cat([x21, x22], dim=1)
-    ], dim=0).to(device)
 
 
 def graph2batch(node_feat, batch_mask, prefill=0):
