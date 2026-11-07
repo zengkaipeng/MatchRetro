@@ -42,13 +42,15 @@ The USPTO-50K example targets one node with four 80 GB GPUs. It defaults to `NPR
 
 Set `NPROC_PER_NODE` to the available GPU count, reduce `STAGE1_BS` and `STAGE2_BS` as needed, and increase `STAGE1_GRAD_ACCUM_STEPS` and `STAGE2_GRAD_ACCUM_STEPS` when preserving the effective batch size. Memory use also depends on graph size, target length, batch collation, and software versions.
 
-The following per-GPU batch sizes are recommended starting points for 80 GB GPUs:
+The following per-GPU batch sizes are recommended starting points for 48 GB GPUs:
 
 | Dataset | Stage-I batch size | Stage-II batch size |
 |---|---:|---:|
 | USPTO-50K | 128 | 128 |
 | USPTO-MIT | 64 | 64 |
 | USPTO-FULL | 16 | 16 |
+
+On 80 GB GPUs, doubling these batch sizes is feasible in most cases. Stage I dynamically concatenates multiple molecules for augmentation, however, so the resulting memory use can vary with the random seed and may occasionally cause an out-of-memory error at the doubled batch size. If this happens, reduce the Stage-I batch size or increase gradient accumulation to preserve the effective batch size.
 
 Adjust the batch size and gradient accumulation for the available hardware while preserving the intended effective batch size.
 
